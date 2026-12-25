@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>连接设置 · DSH Desktop</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <aside>
+    <header>
+      <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#4362eb"/><path d="m8 13 10-6 10 6v10l-10 6-10-6zm0 0 10 6 10-6M18 19v10" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/></svg>
+      DSH Desktop
+    </header>
+    <div class="section">我的网关 <button id="add" aria-label="新增网关" title="新增网关">＋</button></div>
+    <nav id="servers" aria-label="网关列表"></nav>
+    <section>
+      <div class="section">桌面偏好</div>
+      <label>关闭时收至托盘<input type="checkbox" role="switch" id="tray"></label>
+      <label>开机启动<input type="checkbox" role="switch" id="startup"></label>
+      <footer><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> 唤醒<br> 也可从系统托盘打开设置</footer>
+    </section>
+  </aside>
+  <main>
+    <div class="wrap">
+      <div id="state" role="status">正在读取连接状态…</div>
+      <div class="heading"><h1 id="title">新增网关</h1><button id="delete" hidden>删除网关</button></div>
+      <form autocomplete="off">
+        <label for="name">网关名称</label>
+        <input id="name" required maxlength="64" placeholder="例如：家庭 NAS">
+        <label for="url">网关地址</label>
+        <input id="url" type="url" required spellcheck="false" placeholder="https://nas.example.com:36200/">
+        <small>可粘贴完整启动链接，自动提取 Token。</small>
+        <label for="token">访问令牌 <small>已有有效会话时可留空</small></label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Token">
+        <div class="options">
+          <label><input type="checkbox" id="remember">保持登录</label>
+          <label><input type="checkbox" id="auto">启动时自动连接此网关</label>
+        </div>
+        <div id="notice" role="status"></div>
+        <div class="actions">
+          <button type="button" id="test">测试连接</button>
+          <button id="save">保存</button>
+          <button class="primary" id="connect">保存并连接 →</button>
+        </div>
+      </form>
+    </div>
+  </main>
+  <dialog aria-labelledby="question">
+    <h2 id="question">删除这个网关？</h2>
+    <p id="details"></p>
+    <div class="actions"><button id="cancel" autofocus>取消</button><button id="confirm">确认删除</button></div>
+  </dialog>
+</body>
+</html>

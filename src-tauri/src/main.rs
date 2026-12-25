@@ -1,0 +1,12 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(windows)]
+mod desktop;
+mod model;
+#[cfg(windows)]
+fn main() {
+    desktop::run()
+}
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("DSH Desktop requires Windows 10/11 with WebView2.");
+}

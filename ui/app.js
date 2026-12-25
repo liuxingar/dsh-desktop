@@ -1,0 +1,188 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const invoke = (...args) => window.__TAURI__.core.invoke(...args);
+const dialog = document.querySelector('dialog');
+const form = document.querySelector('form');
+let config = {servers: [], auto: null};
+let selected = null;
+let busy = false;
+
+function clean(text) {
+  let result = String(text).replace(/(token=)[^&#\s]*/gi, '$1***');
+  const token = $('token').value.trim();
+  if (token) result = result.replaceAll(token, '***');
+  return result;
+}
+
+function notice(message = '', kind = '') {
+  $('notice').textContent = clean(message);
+  $('notice').className = kind;
+}
+
+function parseLink(text) {
+  let url;
+  try { url = new URL(text.trim()); }
+  catch { throw new Error('请输入完整的网关地址，包括 https://。'); }
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    throw new Error('请使用不含用户名和密码的 HTTPS 地址。');
+  }
+  if (url.searchParams.getAll('token').length > 1) throw new Error('启动链接只能包含一个令牌。');
+  const token = url.searchParams.get('token');
+  url.search = '';
+  url.hash = '';
+  return {url: url.href, token};
+}
+
+function extract(link) {
+  $('url').value = link.url;
+  if (link.token !== null) {
+    $('token').value = link.token;
+    notice('已分离访问令牌。令牌仅用于测试和连接。');
+  }
+  return link.url;
+}
+
+$('url').onpaste = event => {
+  const text = event.clipboardData.getData('text');
+  if (!/[?&]token=/i.test(text)) return;
+  event.preventDefault();
+  $('token').value = '';
+  try { extract(parseLink(text)); }
+  catch (error) { notice(error.message, 'error'); }
+};
+$('url').oninput = () => {
+  $('token').value = '';
+  notice();
+};
+
+function child(parent, tag, text) {
+  const item = document.createElement(tag);
+  item.textContent = text;
+  parent.append(item);
+  return item;
+}
+
+function select(server) {
+  selected = server?.id ?? null;
+  $('title').textContent = server ? '网关设置' : '新增网关';
+  $('delete').hidden = !server;
+  $('name').value = server?.name ?? '';
+  $('url').value = server?.url ?? '';
+  $('token').value = '';
+  $('remember').checked = server?.remember ?? true;
+  $('auto').checked = !!server && config.auto === selected;
+  $('tray').checked = config.tray;
+  $('startup').checked = config.startup;
+  notice();
+  const list = $('servers');
+  list.replaceChildren();
+  if (!config.servers.length) child(list, 'p', '还没有网关，请添加第一个连接。');
+  for (const item of config.servers) {
+    const button = child(list, 'button', '');
+    button.setAttribute('aria-current', String(item.id === selected));
+    button.title = item.name + ' · ' + item.url;
+    child(button, 'strong', item.name);
+    if (item.id === config.auto) child(button, 'em', '自动');
+    child(button, 'small', item.url);
+    button.onclick = () => select(item);
+  }
+}
+
+async function run(label, task) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll('button,input').forEach(el => el.disabled = true);
+  notice(label);
+  try { await task(); }
+  catch (error) { notice(error?.message || error || '操作失败，请重试。', 'error'); }
+  finally {
+    busy = false;
+    document.querySelectorAll('button,input').forEach(el => el.disabled = false);
+  }
+}
+
+async function load() {
+  config = await invoke('list');
+  select(config.servers.find(s => s.id === config.auto) ?? config.servers[0]);
+}
+
+$('add').onclick = () => { select(); $('name').focus(); };
+$('test').onclick = () => run('正在测试连接…', async () => {
+  const url = extract(parseLink($('url').value));
+  notice(await invoke('probe', {url, token: $('token').value.trim()}), 'ok');
+});
+
+form.onsubmit = event => {
+  event.preventDefault();
+  const connect = event.submitter === $('connect');
+  return run('正在保存…', async () => {
+    const name = $('name').value.trim();
+    if (!name) throw new Error('请输入网关名称。');
+    const url = extract(parseLink($('url').value));
+    const token = $('token').value.trim();
+    const input = {id: selected, name, url, remember: $('remember').checked, auto: $('auto').checked};
+    const old = new Set(config.servers.map(s => s.id));
+    config = await invoke('save', {input});
+    const matches = config.servers.filter(s => selected ? s.id === selected : !old.has(s.id));
+    if (matches.length !== 1) {
+      select();
+      throw new Error('无法确定已保存的网关，请从列表选择后连接。');
+    }
+    select(matches[0]);
+    if (!connect) {
+      notice(token ? '网关已保存。访问令牌未保存，连接时请重新输入。' : '网关已保存。', 'ok');
+      return;
+    }
+    notice('已保存，正在连接…');
+    try { await invoke('connect', {id: selected, token}); }
+    catch (error) {
+      $('token').value = token;
+      throw error;
+    }
+    notice('已发起连接。', 'ok');
+  });
+};
+
+$('delete').onclick = () => {
+  const server = config.servers.find(s => s.id === selected);
+  $('details').textContent = `将从此设备移除「${server.name}」的连接配置。`;
+  dialog.showModal();
+};
+$('cancel').onclick = () => dialog.close();
+$('confirm').onclick = () => {
+  dialog.close();
+  return run('正在删除…', async () => {
+    await invoke('remove', {id: selected});
+    select();
+    await load();
+    notice('网关已删除。', 'ok');
+  });
+};
+
+$('tray').onchange = $('startup').onchange = () => run('正在保存偏好…', async () => {
+  const prefs = {tray: $('tray').checked, startup: $('startup').checked};
+  try {
+    await invoke('preferences', prefs);
+    Object.assign(config, prefs);
+    notice('桌面偏好已保存。', 'ok');
+  } finally {
+    $('tray').checked = config.tray;
+    $('startup').checked = config.startup;
+  }
+});
+
+async function poll() {
+  const state = $('state');
+  try {
+    const text = clean(await invoke('status') || '尚未连接');
+    state.textContent = text;
+    state.className = /错误|失败|异常|断开/.test(text) ? 'error' : /已连接/.test(text) ? 'ok' : '';
+  } catch {
+    state.textContent = '无法读取连接状态';
+    state.className = 'error';
+  }
+  setTimeout(poll, document.hidden ? 6000 : 1800);
+}
+
+run('正在读取网关…', load);
+poll();
