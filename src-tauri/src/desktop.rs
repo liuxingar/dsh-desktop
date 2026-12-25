@@ -1,4 +1,4 @@
-use crate::activity::{release_message, Activity};
+use crate::activity::Activity;
 use crate::model::*;
 use std::{
     path::PathBuf,
@@ -170,34 +170,7 @@ fn test_notification(window: WebviewWindow) -> Outcome<()> {
 #[tauri::command]
 async fn check_update(window: WebviewWindow) -> Outcome<String> {
     local(&window)?;
-    let mut response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "无法初始化版本检查")?
-        .get("https://api.github.com/repos/liuxingar/dsh-desktop/releases/latest")
-        .header("User-Agent", "DSH-Desktop")
-        .send()
-        .await
-        .map_err(|_| "无法连接 GitHub，请稍后重试")?;
-    match response.status().as_u16() {
-        200 => (),
-        404 => return Err("暂未找到公开版本，或仓库不可访问。".into()),
-        _ => return Err("GitHub 暂时无法提供版本信息。".into()),
-    }
-    let mut data = Vec::new();
-    while let Some(part) = response.chunk().await.map_err(|_| "版本信息读取失败")? {
-        if data.len() + part.len() > 512 * 1024 {
-            return Err("版本信息过大".into());
-        }
-        data.extend_from_slice(&part);
-    }
-    #[derive(serde::Deserialize)]
-    struct Release {
-        tag_name: String,
-    }
-    let info: Release = serde_json::from_slice(&data).map_err(|_| "版本信息无效")?;
-    release_message(&info.tag_name)
+    crate::updater::check(window.app_handle().clone(), false).await
 }
 #[tauri::command]
 fn open_releases(window: WebviewWindow) -> Outcome<()> {
@@ -500,6 +473,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
     monitor(app.handle().clone());
+    crate::updater::schedule(app.handle().clone());
     if app
         .global_shortcut()
         .on_shortcut("Ctrl+Alt+D", |a, _, e| {

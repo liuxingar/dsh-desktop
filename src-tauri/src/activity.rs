@@ -32,22 +32,6 @@ impl Activity {
     }
 }
 
-pub fn release_message(tag: &str) -> Result<String, String> {
-    let version = semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag))
-        .map_err(|_| "发布版本格式无效")?;
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-    if !version.pre.is_empty() || !version.build.is_empty() {
-        return Err("未找到稳定版本".into());
-    }
-    if version > current {
-        Ok(format!(
-            "发现新版 {version}，请前往 GitHub Releases 核对并下载。"
-        ))
-    } else {
-        Ok("当前已是最新版本。".into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,12 +57,5 @@ mod tests {
         .alert(Some(a))
         .unwrap()
         .contains("授权"));
-    }
-    #[test]
-    fn stable_versions_only() {
-        assert!(release_message("v1.10.0").unwrap().contains("发现新版"));
-        assert!(release_message("v1.1.0").unwrap().contains("最新"));
-        assert!(release_message("v9.0.0-beta.1").is_err());
-        assert!(release_message("https://example.org").is_err());
     }
 }

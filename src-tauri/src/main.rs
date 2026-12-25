@@ -3,6 +3,7 @@ mod activity;
 #[cfg(windows)]
 mod desktop;
 mod model;
+mod updater;
 #[cfg(windows)]
 fn main() {
     desktop::run()

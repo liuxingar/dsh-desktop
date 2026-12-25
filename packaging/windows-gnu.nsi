@@ -4,16 +4,17 @@ Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !define APP "DSH Desktop"
+!define VERSION "1.3.0"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.liuxingar.dshdesktop.gnu"
 Name "${APP}"
-OutFile "${DIST}/DSH-Desktop-1.2.0-x64-Setup.exe"
+OutFile "${DIST}/DSH-Desktop-${VERSION}-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\DSH Desktop GNU"
 Icon "../src-tauri/icons/icon.ico"
 UninstallIcon "../src-tauri/icons/icon.ico"
-VIProductVersion "1.2.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "DSH Desktop x64 Installer"
-VIAddVersionKey "FileVersion" "1.2.0"
+VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "DSH Desktop contributors"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\dsh-desktop.exe"
@@ -36,7 +37,7 @@ Section
   CreateShortcut "$SMPROGRAMS\DSH Desktop.lnk" "$INSTDIR\dsh-desktop.exe"
   CreateShortcut "$DESKTOP\DSH Desktop.lnk" "$INSTDIR\dsh-desktop.exe"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "${APP} (x64 GNU)"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.2.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\dsh-desktop.exe"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1

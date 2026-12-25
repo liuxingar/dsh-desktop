@@ -1,4 +1,4 @@
-# DSH Desktop 1.2.0 · Windows x64
+# DSH Desktop 1.3.0 · Windows x64
 
 Rust + Tauri 2 远程客户端。Windows 只负责管理连接及展示 WebView2 窗口。DSH、模型密钥、会话、工作区、工具和插件仍由 NAS 上的 DeepSeek Harness Web 服务管理。无需安装本地 DSH、Docker 或 Node.js 才能使用。
 
@@ -13,13 +13,19 @@ Rust + Tauri 2 远程客户端。Windows 只负责管理连接及展示 WebView2
 5. 点击“保存并连接”。未填写受信登录站点时，如果识别到跨域跳转，首次点击只会填入地址，核对后再点一次。每个网关独立使用 WebView2 会话目录；关闭保持登录将使用 InPrivate 模式。切换认证方式、登录站点或网关地址会更换会话目录，外部浏览器的登录状态不会复制进来。
 6. 右击系统托盘图标打开“网关设置”切换服务器或重新认证。左击图标、重复启动或按 `Ctrl+Alt+D` 唤醒；全局快捷键冲突时改用托盘。默认关闭收至托盘，彻底退出请从托盘选择“退出”。卸载前请关闭开机启动并从托盘退出。
 
-## V1.2 后台提醒与版本检查
+## v1.3.0 图标与更新
 
-- 升级前从托盘退出旧客户端。沿用原有网关、登录方式和会话目录。后台提醒默认开启，可在“桌面偏好”关闭横幅或单独发送测试通知。若测试通知不可见，检查 Windows 通知权限和勿扰模式。
+- 应用、托盘和网关设置页改用 DeepSeek Harness 的鲸鱼图标。
+- 客户端启动时及运行期间每 12 小时检查一次 [GitHub Releases](https://github.com/liuxingar/dsh-desktop/releases) 的最新公开稳定版。也可在“桌面偏好”下点击“检查更新”。若仓库私有或没有公开稳定版，GitHub 可能返回 404。
+- 发现新版本后，Windows 会弹出确认框。确认后，客户端下载安装包和签名，验证 Ed25519 签名。验证通过后才启动 NSIS 安装向导并退出客户端；请按向导完成安装。签名验证失败时不会运行安装包。此签名不是 Windows Authenticode，SmartScreen 仍可能提示未知发布者。
+- **便携版接受更新后会转为安装版**。如需保持便携使用，请取消更新，点击“发布页”手动下载新版便携程序，退出旧版后再替换。
+
+## 后台提醒
+
+- 手动升级前从托盘退出旧客户端。沿用原有网关、登录方式和会话目录。后台提醒默认开启，可在“桌面偏好”关闭横幅或单独发送测试通知。若测试通知不可见，检查 Windows 通知权限和勿扰模式。
 - 当前网关连接成功后，设置页及托盘悬停提示显示运行、未读和待处理会话数。红点表示未读，橙点表示待授权、待回答或计划审核，优先显示橙点。按 DSH 实际已读状态清除，不会代你标记已读。
 - DSH 远程窗口不在前台时，新未读结果、失败或待处理事项可触发系统通知。点击通知唤醒当前窗口，不直接切换会话。首次同步不为历史消息弹窗，5 秒内限制重复提醒。退出程序、登录过期、断开连接时没有离线推送。
 - 通过客户端 WebView 初始化脚本观察 DSH 0.4.0-alpha.1 会话状态模块，Rust 每 3 秒读取汇总数字，不采集对话、标题或账号信息。仅作用于网关顶层页面，不在独立认证域名运行。该适配依赖 DSH 内部模块协议，若升级后持续显示“等待会话状态”，请核对网关版本；仍可正常聊天。
-- “检查更新”仅在点击时访问 GitHub 的 `liuxingar/dsh-desktop` 最新公开稳定版 API，不发送网关信息。无公开 Release 或私有仓库可能返回 404。发布页按钮使用系统浏览器打开固定地址，不会自动安装未经验证的程序。
 
 ## 边界和故障排查
 
@@ -41,7 +47,7 @@ npm exec --yes "--package=@tauri-apps/cli@2.13.1" -- tauri dev
 npm exec --yes "--package=@tauri-apps/cli@2.13.1" -- tauri build --bundles nsis
 ```
 
-输出在 `src-tauri/target/release/` 和其 `bundle/nsis/` 子目录。本地前端为 `ui/` 中的静态资源，不需要前端开发服务器。推送、PR、手动触发 GitHub Actions 的 Windows x64 工作流会运行测试并上传两个 Artifact；只有推送 `v*` 标签才会创建或更新 GitHub Release。未配置代码签名或自动更新。
+输出在 `src-tauri/target/release/` 和其 `bundle/nsis/` 子目录。本地前端为 `ui/` 中的静态资源，不需要前端开发服务器。GitHub Actions 的 Windows x64 工作流只负责测试、构建和上传构建产物，不签名、不发布 Release。
 
 可选 Linux 交叉构建：另需 Rust `x86_64-pc-windows-gnullvm` 目标、LLVM MinGW（含 windres）、可用的宿主 C 链接器和 NSIS 3。将 LLVM MinGW 的 bin 加入 PATH。示例：
 
@@ -53,9 +59,22 @@ cargo build --manifest-path src-tauri/Cargo.toml --locked --release --target x86
 makensis -DDIST="$PWD/src-tauri/target/x86_64-pc-windows-gnullvm/release" packaging/windows-gnu.nsi
 ```
 
+## 签名与发布
+
+1. 从同一次通过测试的 Windows 构建中取出便携版 `dsh-desktop.exe` 和 NSIS 安装包，将安装包命名为 `DSH-Desktop-1.3.0-x64-Setup.exe`。创建对应标签 `v1.3.0` 的 Release 草稿。
+2. 在本地仓库根目录运行以下命令，将占位符替换为实际路径。使用与客户端内置公钥配对的 Ed25519 私钥，私钥保存在仓库外，不提交、不上传。
+
+   ```sh
+   node packaging/sign.cjs "<私钥 PEM 路径>" "<DSH-Desktop-1.3.0-x64-Setup.exe 路径>"
+   ```
+
+3. 确认生成 `DSH-Desktop-1.3.0-x64-Setup.exe.sig`，为最终发布文件生成 `SHA256SUMS.txt`。签名后不要修改安装包。
+4. 将安装包、对应的 `.exe.sig`、便携版和 `SHA256SUMS.txt` 四个附件全部上传至草稿，核对版本、文件名及散列后再发布为公开稳定版。仅在私有仓库发布不会让匿名客户端获得更新。
+
 ## Windows 实机验收清单
 
 - 安装、启动、窗口缩放、系统深浅色、托盘唤醒、快捷键、单实例、开机启动与卸载。
+- 检查新图标、启动和手动检查更新、取消更新、签名无效时拒绝安装，以及验签成功后启动向导并退出客户端。
 - 首次令牌登录、重启免登录、失效令牌、两个域名的会话隔离、取消保持登录。
 - 流式对话、插件界面、文件选择与下载、断网恢复、睡眠唤醒和 NAS 容器重启。
 - 远程窗口不得调用设置命令，不应在配置、错误提示或测试日志中出现启动令牌。
