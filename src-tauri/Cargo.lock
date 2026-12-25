@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-desktop"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ed25519-dalek",
  "reqwest 0.12.28",

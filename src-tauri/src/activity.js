@@ -1,23 +1,34 @@
 // Runs only in the top-level gateway document, never on a separate login origin.
 (() => {
   if (window !== window.top || location.origin !== __GATEWAY__ || '__ModuleLoader__' in window) return;
-  const moduleId = '@deepseek-ai/dsh-client-ui-session-status';
+  // The workspace plugin is loaded with all three stores available.
+  const moduleId = '@deepseek-ai/dsh-client-ui-workspace';
   let read = () => null;
   Object.defineProperty(window, '__dshDesktopActivity', {value: () => read()});
 
-  function observe(service) {
-    if (!service?.subscribe || !service?.getSnapshot) return;
+  function observe(ctx) {
+    const service = ctx.get('uiSession:sessionStatus');
+    const sessions = ctx.get('sessions').list;
+    const workspaces = ctx.get('workspaces').list;
     let previous = null, snapshot = null;
     const events = {done:0, failed:0, waiting:0};
     function update() {
       try {
-        if (!service.readingReady.getSnapshot()) {
+        const list = sessions.getSnapshot();
+        const registry = workspaces.getSnapshot();
+        if (!service.readingReady.getSnapshot() || list.phase !== 'ready' || registry.phase !== 'ready') {
           previous = snapshot = null;
           return;
         }
-        const current = new Map();
+        const archived = new Set(registry.archivedSessionIds);
+        const current = service.getSnapshot();
         let unread = 0, pending = 0, running = 0;
-        for (const [id, item] of service.getSnapshot()) {
+        // Use the full sidebar catalog, not rendered rows or retained reading records.
+        for (const id of list.ids) {
+          const row = list.byId[id];
+          if (!row || archived.has(id) || row.blank || row.origin === 'subagent' || row.origin === 'side') continue;
+          const item = current.get(id);
+          if (!item) continue;
           if (item.running) running++;
           if (item.completionUnread) unread++;
           if (item.pendingInteraction) pending++;
@@ -26,15 +37,17 @@
           if (previous && item.completionUnread && !item.running && (!before?.completionUnread || before.running)) {
             if (item.completionFailed) events.failed++; else events.done++;
           }
-          current.set(id, item);
         }
-        previous = current;
+        // Track hidden states too so restoring a session doesn't replay old alerts.
+        previous = new Map(current);
         // Only numeric totals cross the WebView boundary; no identifiers or message text.
         snapshot = {unread, pending, running, ...events};
       } catch { snapshot = previous = null; }
     }
-    service.subscribe(update);
-    service.readingReady.subscribe(update);
+    for (const store of [service, service.readingReady, sessions, workspaces]) {
+      const unsubscribe = store.subscribe(update);
+      if (typeof unsubscribe === 'function') ctx.on?.('dispose', unsubscribe);
+    }
     update();
     read = () => snapshot;
   }
@@ -52,7 +65,7 @@
             try {
               api.apply = function(ctx, ...args) {
                 const result = apply.call(this, ctx, ...args);
-                try { observe(ctx.get?.('uiSession:sessionStatus', false) ?? ctx.uiSession.sessionStatus); } catch {}
+                try { observe(ctx); } catch {}
                 return result;
               };
             } catch {}

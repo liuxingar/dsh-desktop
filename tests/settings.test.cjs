@@ -145,12 +145,18 @@ test('DSH status stream: baseline, rebind, approval, completed and failed turns'
   const rows=new Map([['private-id',{completionUnread:true}]]);
   const status={subscribe:fn=>callbacks.push(fn),getSnapshot:()=>rows,
     readingReady:{subscribe:fn=>callbacks.push(fn),getSnapshot:()=>ready}};
-  const ctx={get:name=>name==='uiSession:sessionStatus'?status:null};
+  const list = snapshot => ({list:{subscribe:fn=>callbacks.push(fn),getSnapshot:snapshot}});
+  const stores = {
+    'uiSession:sessionStatus':status,
+    sessions:list(()=>({phase:'ready',ids:[...rows.keys()],byId:Object.fromEntries([...rows.keys()].map(id=>[id,{id}]))})),
+    workspaces:list(()=>({phase:'ready',archivedSessionIds:[]}))
+  };
+  const ctx={get:name=>stores[name]};
   const loader={load(){throw Error('queue should have switched')}};
   win.__ModuleLoader__=loader;
   let module;
   loader.load = item => {module=item.factory()};
-  loader.load({id:'@deepseek-ai/dsh-client-ui-session-status',factory:()=>({apply:()=>42})});
+  loader.load({id:'@deepseek-ai/dsh-client-ui-workspace',factory:()=>({apply:()=>42})});
   assert.equal(module.apply(ctx),42);
   const read=()=>JSON.parse(JSON.stringify(win.__dshDesktopActivity()));
   assert.equal(read(),null);
@@ -167,4 +173,37 @@ test('DSH status stream: baseline, rebind, approval, completed and failed turns'
   ready=false;notify();ready=true;notify();
   assert.equal(read().failed,1);
   assert.ok(!JSON.stringify(read()).includes('private-id'));
+});
+
+test('sidebar scope excludes retained, archived and internal sessions without replaying alerts', () => {
+  const win = page();
+  function store(value) {
+    const listeners = [];
+    return {getSnapshot:()=>value, subscribe:fn=>listeners.push(fn), notify:()=>listeners.forEach(fn=>fn())};
+  }
+  const byId = {normal:{}, scheduled:{origin:'schedule'}, archived:{}, child:{origin:'subagent'},
+    hidden:{origin:'side'}, draft:{blank:true}};
+  const catalog = {phase:'ready',ids:Object.keys(byId),byId};
+  const registry = {phase:'loading',archivedSessionIds:['archived'],items:[
+    {sessionIds:['normal']},{sessionIds:['scheduled','archived'],expanded:false}
+  ]};
+  const rows = new Map([...catalog.ids,'deleted'].map(id=>[id,{}]));
+  const status = Object.assign(store(rows),{readingReady:store(true)});
+  const sessions = {list:store(catalog)}, workspaces = {list:store(registry)};
+  const stores = {'uiSession:sessionStatus':status,sessions,workspaces};
+  win.__ModuleLoader__ = {load:entry=>entry.factory().apply({get:name=>stores[name]})};
+  win.__ModuleLoader__.load({id:'@deepseek-ai/dsh-client-ui-workspace',factory:()=>({apply(){}})});
+  const read = ()=>JSON.parse(JSON.stringify(win.__dshDesktopActivity()));
+  assert.equal(read(),null);
+  registry.phase='ready'; workspaces.list.notify();
+  for (const id of rows.keys()) rows.set(id,{completionUnread:true,pendingInteraction:'approval',completionFailed:true});
+  rows.set('normal',{running:true});
+  status.notify();
+  assert.deepEqual(read(),{running:1,unread:1,pending:1,done:0,failed:1,waiting:1});
+  registry.archivedSessionIds.push('scheduled'); workspaces.list.notify();
+  assert.deepEqual(read(),{running:1,unread:0,pending:0,done:0,failed:1,waiting:1});
+  registry.archivedSessionIds=[]; workspaces.list.notify();
+  assert.deepEqual(read(),{running:1,unread:2,pending:2,done:0,failed:1,waiting:1});
+  catalog.ids=['normal']; sessions.list.notify();
+  assert.deepEqual(read(),{running:1,unread:0,pending:0,done:0,failed:1,waiting:1});
 });
