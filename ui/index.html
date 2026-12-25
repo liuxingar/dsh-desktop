@@ -21,8 +21,9 @@
       <label>开机启动<input type="checkbox" role="switch" id="startup"></label>
       <label>后台桌面提醒<input type="checkbox" role="switch" id="notifications"></label>
       <button class="link" id="testNotification">发送测试通知</button>
+      <button id="proxyOpen" aria-haspopup="dialog" aria-controls="proxyDialog">软件更新代理<span id="proxySummary">跟随系统</span></button>
       <footer><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> 唤醒<br> 也可从系统托盘打开设置</footer>
-      <div class="version">v1.3.1 <button class="link" id="update" title="启动 30 秒后及每 12 小时自动检查，也可立即检查更新">检查更新</button><button class="link" id="releases">发布页 ↗</button></div>
+      <div class="version">v1.3.2 <button class="link" id="update" title="启动 30 秒后及每 12 小时自动检查，也可立即检查更新">检查更新</button><button class="link" id="releases">发布页 ↗</button></div>
     </section>
   </aside>
   <main>
@@ -65,6 +66,30 @@
     <h2 id="question">删除这个网关？</h2>
     <p id="details"></p>
     <div class="actions"><button id="cancel" autofocus>取消</button><button id="confirm">确认删除</button></div>
+  </dialog>
+  <dialog id="proxyDialog" aria-labelledby="proxyTitle" aria-describedby="proxyScope">
+    <h2 id="proxyTitle">软件更新代理</h2>
+    <p id="proxyScope">仅用于检查更新和下载更新文件，不改变 NAS 网关连接。</p>
+    <form id="proxyForm" autocomplete="off" novalidate>
+      <label for="proxyMode">连接方式</label>
+      <select id="proxyMode" autofocus>
+        <option value="system">跟随系统代理（默认）</option>
+        <option value="direct">直接连接</option>
+        <option value="http">自定义 HTTP 代理</option>
+        <option value="socks5">自定义 SOCKS5 代理</option>
+      </select>
+      <div id="proxyFields" hidden>
+        <div><label for="proxyHost">代理主机</label><input id="proxyHost" maxlength="255" spellcheck="false" placeholder="127.0.0.1"></div>
+        <div><label for="proxyPort">端口</label><input id="proxyPort" inputmode="numeric" maxlength="5" placeholder="7890"></div>
+      </div>
+      <small id="proxyHint"></small>
+      <div id="proxyResult" role="status"></div>
+      <div class="actions">
+        <button id="proxyTest" type="button">测试 GitHub 连接</button>
+        <button id="proxyCancel" type="button">取消</button>
+        <button id="proxySave" class="primary">保存</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

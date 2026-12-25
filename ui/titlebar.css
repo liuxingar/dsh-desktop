@@ -1,0 +1,15 @@
+:root {color-scheme:light dark;font:12px 'Segoe UI','Microsoft YaHei UI',sans-serif}
+body {margin:0;height:100vh;display:flex;align-items:stretch;overflow:hidden;background:#f6f6f6;color:#202020;user-select:none}
+@media(prefers-color-scheme:dark){body{background:#232323;color:#eee}}
+#drag {flex:1;min-width:0;display:flex;align-items:center;gap:9px;padding-left:12px}
+#title {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+img {width:17px;height:17px}
+button {width:46px;border:0;color:inherit;background:transparent;padding:0}
+button:hover {background:rgba(128,128,128,.19)}
+button:active {background:rgba(128,128,128,.28)}
+button:focus-visible {outline:2px solid #4088ff;outline-offset:-3px}
+#close:hover {background:#c42b1c;color:white}
+svg {width:16px;height:16px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.1}
+#settings,#update {width:36px;cursor:pointer}
+#update {color:#3685f5}
+#settings svg,#update svg {width:18px;height:18px;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}

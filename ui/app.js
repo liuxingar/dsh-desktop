@@ -107,6 +107,7 @@ function select(server) {
   $('tray').checked = config.tray;
   $('startup').checked = config.startup;
   $('notifications').checked = config.notifications ?? true;
+  $('proxySummary').textContent = proxyLabels[config.update_proxy?.mode] ?? proxyLabels.system;
   notice();
   const list = $('servers');
   list.replaceChildren();
@@ -195,6 +196,78 @@ $('confirm').onclick = () => {
     notice('网关已删除。', 'ok');
   });
 };
+
+const proxyLabels = {system:'跟随系统', direct:'直连', http:'HTTP', socks5:'SOCKS5'};
+const proxyDialog = $('proxyDialog');
+let proxyBusy = false;
+function proxyResult(text = '', kind = '') {
+  $('proxyResult').textContent = clean(text);
+  $('proxyResult').className = kind;
+}
+function customProxy(mode) {
+  return mode === 'http' || mode === 'socks5';
+}
+function proxyModeChanged() {
+  const mode = $('proxyMode').value;
+  $('proxyFields').hidden = !customProxy(mode);
+  $('proxyHint').textContent = customProxy(mode)
+    ? '填写代理软件提供的主机和端口，不含协议、用户名或密码。'
+    : mode === 'direct' ? '不使用代理，直接连接 GitHub。' : '使用系统代理。仅在浏览器内启用的代理扩展不会生效。';
+  proxyResult();
+}
+$('proxyOpen').onclick = () => {
+  const proxy = config.update_proxy;
+  $('proxyMode').value = proxy?.mode ?? 'system';
+  $('proxyHost').value = proxy?.host || '127.0.0.1';
+  $('proxyPort').value = proxy?.port ? String(proxy.port) : '';
+  proxyModeChanged();
+  proxyDialog.showModal();
+};
+$('proxyMode').onchange = proxyModeChanged;
+$('proxyHost').oninput = $('proxyPort').oninput = () => proxyResult();
+$('proxyCancel').onclick = () => proxyDialog.close();
+proxyDialog.oncancel = event => { if (proxyBusy) event.preventDefault(); };
+
+function readProxy() {
+  const mode = $('proxyMode').value;
+  if (!customProxy(mode)) return {mode, host:'', port:0};
+  const host = $('proxyHost').value.trim();
+  const port = $('proxyPort').value.trim();
+  try {
+    const address = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    if (!host || /[\s@/?#\\]/.test(host) || !new URL(`http://${address}:1`).hostname) throw new Error();
+  } catch {
+    throw new Error('请单独填写代理主机名或 IP，端口填在右侧。');
+  }
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error('端口必须是 1 到 65535 之间的整数。');
+  }
+  return {mode, host, port:Number(port)};
+}
+async function applyProxy(save) {
+  if (proxyBusy) return;
+  proxyBusy = true;
+  const fields = document.querySelectorAll('#proxyForm button,#proxyForm input,#proxyForm select');
+  fields.forEach(field => field.disabled = true);
+  try {
+    const proxy = readProxy();
+    proxyResult(save ? '正在保存…' : '正在测试 GitHub 连接…');
+    const result = await invoke(save ? 'save_update_proxy' : 'test_update_proxy', {proxy});
+    if (save) {
+      config.update_proxy = proxy;
+      $('proxySummary').textContent = proxyLabels[proxy.mode];
+      proxyDialog.close();
+      notice(result, 'ok');
+    } else proxyResult(result, 'ok');
+  } catch (error) {
+    proxyResult(error?.message || error || '操作失败，请重试。', 'error');
+  } finally {
+    fields.forEach(field => field.disabled = false);
+    proxyBusy = false;
+  }
+}
+$('proxyTest').onclick = () => applyProxy(false);
+$('proxyForm').onsubmit = event => { event.preventDefault(); return applyProxy(true); };
 
 $('testNotification').onclick = () => run('正在发送…', async () => {
   await invoke('test_notification');

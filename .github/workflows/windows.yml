@@ -25,7 +25,7 @@ jobs:
       - name: Install stable Rust for Windows x64
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - name: Test settings and credential handling
-        run: node --test tests/settings.test.cjs
+        run: node --test tests/settings.test.cjs tests/proxy.test.cjs
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build executable and NSIS installer

@@ -90,8 +90,68 @@ pub struct Input {
     pub remember: bool,
     pub auto: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateProxy {
+    pub mode: String,
+    pub host: String,
+    pub port: u16,
+}
+impl Default for UpdateProxy {
+    fn default() -> Self {
+        Self {
+            mode: "system".into(),
+            host: String::new(),
+            port: 0,
+        }
+    }
+}
+impl UpdateProxy {
+    pub fn validate(&self) -> Outcome<()> {
+        match self.mode.as_str() {
+            "system" | "direct" if self.host.is_empty() => return Ok(()),
+            "system" | "direct" => (),
+            "http" | "socks5" if self.port == 0 => return Err("代理端口应为 1–65535".into()),
+            "http" | "socks5" => (),
+            _ => return Err("未知的更新代理模式".into()),
+        }
+        self.authority().map(|_| ())
+    }
+
+    pub fn authority(&self) -> Outcome<String> {
+        let host = &self.host;
+        if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+            return Ok(format!("[{ip}]:{}", self.port));
+        }
+        if let Some(ip) = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.parse::<std::net::Ipv6Addr>().ok())
+        {
+            return Ok(format!("[{ip}]:{}", self.port));
+        }
+        if host.len() > 253
+            || host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            || url::Host::parse(host).is_err()
+        {
+            return Err("请填写代理主机名或 IP，不含协议、端口、路径或账号".into());
+        }
+        Ok(format!("{host}:{}", self.port))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub update_proxy: UpdateProxy,
     pub servers: Vec<Server>,
     pub auto: Option<String>,
     pub tray: bool,
@@ -107,6 +167,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             servers: vec![],
+            update_proxy: UpdateProxy::default(),
             auto: None,
             tray: true,
             notifications: true,
@@ -161,6 +222,7 @@ impl Config {
         Ok(cfg)
     }
     pub fn write(&self, path: &Path) -> Outcome<()> {
+        self.update_proxy.validate()?;
         let dir = path.parent().ok_or("配置目录无效")?;
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(dir)?;
@@ -236,6 +298,43 @@ mod tests {
             remember: true,
             auto: true,
         }
+    }
+    #[test]
+    fn update_proxy_defaults_and_validates() {
+        let old: Config = serde_json::from_str(r#"{"servers":[],"tray":true}"#).unwrap();
+        assert_eq!(old.update_proxy.mode, "system");
+        old.update_proxy.validate().unwrap();
+        let mut proxy = UpdateProxy {
+            mode: "socks5".into(),
+            host: "::1".into(),
+            port: 7890,
+        };
+        assert_eq!(proxy.authority().unwrap(), "[::1]:7890");
+        for host in ["[::1]", "127.0.0.1", "proxy.test", "localhost"] {
+            proxy.host = host.into();
+            proxy.validate().unwrap();
+        }
+        for host in [
+            "",
+            "bad host",
+            "u:p@host",
+            "host:88",
+            "https://host",
+            "host/path",
+            "host#fragment",
+            "host?token=q",
+            "[127.0.0.1]",
+        ] {
+            proxy.host = host.into();
+            assert!(proxy.validate().is_err());
+        }
+        proxy.host = "localhost".into();
+        proxy.port = 0;
+        assert!(proxy.validate().is_err());
+        proxy.mode = "direct".into();
+        proxy.validate().unwrap();
+        proxy.mode = "unknown".into();
+        assert!(proxy.validate().is_err());
     }
     #[test]
     fn gateway_redirects_are_scoped() {

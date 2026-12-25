@@ -2,12 +2,17 @@
 use ed25519_dalek::{pkcs8::DecodePublicKey, Signature, VerifyingKey};
 use semver::Version;
 
-fn newer(tag: &str) -> Result<Option<Version>, String> {
+fn stable(tag: &str) -> Result<Version, String> {
     let v =
         Version::parse(tag.strip_prefix('v').ok_or("版本标签无效")?).map_err(|_| "版本格式无效")?;
     if !v.pre.is_empty() || !v.build.is_empty() {
         return Err("不是稳定版本".into());
     }
+    Ok(v)
+}
+
+fn newer(tag: &str) -> Result<Option<Version>, String> {
+    let v = stable(tag)?;
     Ok((v > Version::parse(env!("CARGO_PKG_VERSION")).unwrap()).then_some(v))
 }
 
@@ -24,11 +29,13 @@ fn public_key() -> Result<VerifyingKey, String> {
 }
 
 #[cfg(windows)]
-pub use windows::{available, check, manual, schedule};
+pub use windows::{available, check, manual, schedule, test_proxy};
 
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use crate::model::UpdateProxy;
+    use reqwest::Client;
     use std::{sync::Mutex, time::Duration};
     use tauri::AppHandle;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -75,15 +82,29 @@ mod windows {
         .map_err(|_| "无法显示更新提示".into())
     }
 
-    async fn fetch(url: String, limit: usize) -> Result<Vec<u8>, String> {
-        let mut response = reqwest::Client::builder()
+    fn client(proxy: &UpdateProxy) -> Result<Client, String> {
+        proxy.validate()?;
+        let builder = Client::builder();
+        let builder = match proxy.mode.as_str() {
+            "system" => builder,
+            "direct" => builder.no_proxy(),
+            "http" | "socks5" => {
+                let scheme = if proxy.mode == "http" {
+                    "http"
+                } else {
+                    "socks5h"
+                };
+                let address = format!("{scheme}://{}", proxy.authority()?);
+                builder
+                    .no_proxy()
+                    .proxy(reqwest::Proxy::all(address).map_err(|_| "更新代理地址无效")?)
+            }
+            _ => return Err("未知的更新代理模式".into()),
+        };
+        builder
             .https_only(true)
             .user_agent("DSH-Desktop")
-            .timeout(Duration::from_secs(if limit > 1024 * 1024 {
-                180
-            } else {
-                20
-            }))
+            .connect_timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::custom(|a| {
                 if a.previous().len() < 5
                     && a.url().scheme() == "https"
@@ -102,26 +123,53 @@ mod windows {
                 }
             }))
             .build()
-            .map_err(|_| "无法初始化更新检查")?
+            .map_err(|_| "无法初始化更新检查".into())
+    }
+
+    async fn fetch(
+        client: &Client,
+        stage: &str,
+        url: String,
+        limit: usize,
+    ) -> Result<Vec<u8>, String> {
+        let mut response = client
             .get(url)
+            .timeout(Duration::from_secs(if limit > 1024 * 1024 {
+                180
+            } else {
+                25
+            }))
             .send()
             .await
-            .map_err(|_| "无法连接 GitHub，请稍后重试")?;
+            .map_err(|e| {
+                // Never include a redirect URL or proxy credentials in the UI.
+                let reason = if e.is_timeout() {
+                    "请求超时"
+                } else if e.is_connect() {
+                    "连接失败，请检查网络和更新代理"
+                } else {
+                    "请求失败，请检查更新代理"
+                };
+                format!("{stage}：{reason}")
+            })?;
         if response.status().as_u16() != 200 {
-            return Err(format!("GitHub 更新请求失败：{}", response.status()));
+            return Err(format!("{stage}失败：HTTP {}", response.status()));
         }
         let mut data = Vec::new();
-        while let Some(part) = response.chunk().await.map_err(|_| "更新下载中断")? {
+        while let Some(part) = response
+            .chunk()
+            .await
+            .map_err(|_| format!("{stage}：传输中断"))?
+        {
             if data.len() + part.len() > limit {
-                return Err("更新文件过大".into());
+                return Err(format!("{stage}：文件过大"));
             }
             data.extend_from_slice(&part);
         }
         Ok(data)
     }
 
-    pub async fn check(app: AppHandle, automatic: bool) -> Result<String, String> {
-        let _guard = ACTIVE.try_lock().map_err(|_| "更新检查或安装正在进行")?;
+    async fn latest_tag(client: &Client) -> Result<String, String> {
         #[derive(serde::Deserialize)]
         struct Release {
             tag_name: String,
@@ -129,6 +177,8 @@ mod windows {
             prerelease: bool,
         }
         let data = fetch(
+            client,
+            "查询 GitHub API",
             format!("https://api.github.com/repos/{REPO}/releases/latest"),
             512 * 1024,
         )
@@ -137,7 +187,35 @@ mod windows {
         if info.draft || info.prerelease {
             return Err("未找到稳定版".into());
         }
-        let latest = newer(&info.tag_name)?;
+        Ok(info.tag_name)
+    }
+
+    fn installer_url(v: &Version) -> (String, String) {
+        let name = format!("DSH-Desktop-{v}-x64-Setup.exe");
+        let url = format!("https://github.com/{REPO}/releases/download/v{v}/{name}");
+        (name, url)
+    }
+
+    async fn signature(client: &Client, url: &str) -> Result<Vec<u8>, String> {
+        let sig = fetch(client, "下载签名文件", format!("{url}.sig"), 64).await?;
+        if sig.len() != 64 {
+            return Err("下载签名文件：长度无效".into());
+        }
+        Ok(sig)
+    }
+
+    pub async fn test_proxy(proxy: UpdateProxy) -> Result<String, String> {
+        let client = client(&proxy)?;
+        let version = stable(&latest_tag(&client).await?)?;
+        let (_, url) = installer_url(&version);
+        signature(&client, &url).await?;
+        Ok(format!("GitHub API 和 v{version} 签名文件下载测试通过"))
+    }
+
+    pub async fn check(app: AppHandle, automatic: bool) -> Result<String, String> {
+        let _guard = ACTIVE.try_lock().map_err(|_| "更新检查或安装正在进行")?;
+        let client = client(&crate::desktop::update_proxy(&app))?;
+        let latest = newer(&latest_tag(&client).await?)?;
         *AVAILABLE.lock().unwrap() = latest.clone();
         crate::desktop::refresh_badges(&app);
         let Some(v) = latest else {
@@ -149,18 +227,17 @@ mod windows {
         if !dialog(format!("发现新版本 v{v}。现在下载并验证安装包吗？\n\n验证通过后将退出客户端并启动安装向导。请先保存工作。便携版将转为安装版，原便携文件不会被替换。"),MB_YESNO|MB_DEFBUTTON2).await? {
             return Ok("已推迟更新，稍后可手动检查。".into())
         }
-        install(&v)
+        install(&client, &v)
             .await
             .map_err(|e| format!("更新失败：{e}。当前版本未更改。"))?;
         app.exit(0);
         Ok("安装程序已启动".into())
     }
 
-    async fn install(v: &Version) -> Result<(), String> {
-        let name = format!("DSH-Desktop-{v}-x64-Setup.exe");
-        let url = format!("https://github.com/{REPO}/releases/download/v{v}/{name}");
-        let sig = fetch(format!("{url}.sig"), 64).await?;
-        let bytes = fetch(url, 64 * 1024 * 1024).await?;
+    async fn install(client: &Client, v: &Version) -> Result<(), String> {
+        let (name, url) = installer_url(v);
+        let sig = signature(client, &url).await?;
+        let bytes = fetch(client, "下载安装包", url, 64 * 1024 * 1024).await?;
         verify(&public_key()?, &name, &bytes, &sig)?;
         let dir = tempfile::Builder::new()
             .prefix("dsh-update-")

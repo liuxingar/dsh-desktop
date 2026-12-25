@@ -49,7 +49,7 @@ fn local(w: &WebviewWindow) -> Outcome<()> {
     }
 }
 fn show(app: &AppHandle, label: &str) {
-    if let Some(w) = app.get_webview_window(label) {
+    if let Some(w) = app.get_window(label) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -70,8 +70,10 @@ fn invalidate(app: &AppHandle, config: &Config) {
         if !config.servers.iter().any(|item| item.profile == s.profile) {
             state.active.lock().unwrap().take();
             update_activity(app, None, false);
-            if let Some(w) = app.get_webview_window(&label) {
-                let _ = w.clear_all_browsing_data();
+            if let Some(w) = app.get_window(&label) {
+                if let Some(view) = app.get_webview(&label) {
+                    let _ = view.clear_all_browsing_data();
+                }
                 let _ = w.destroy();
             }
             state.say("连接配置已变更，请重新连接");
@@ -240,7 +242,7 @@ fn monitor(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(3)).await;
             let active = app.state::<Desktop>().active.lock().unwrap().clone();
             let Some((s, label)) = active else { continue };
-            let Some(w) = app.get_webview_window(&label) else {
+            let Some(w) = app.get_webview(&label) else {
                 continue;
             };
             let Ok(root) = endpoint(&s.url) else { continue };
@@ -265,7 +267,7 @@ fn monitor(app: AppHandle) {
                 } else {
                     None
                 };
-                let background = a.get_webview_window(&label).is_some_and(|w| {
+                let background = a.get_window(&label).is_some_and(|w| {
                     !w.is_visible().unwrap_or(true) || !w.is_focused().unwrap_or(true)
                 });
                 update_activity(&a, next, background);
@@ -277,6 +279,7 @@ fn monitor(app: AppHandle) {
 // A probe has no WebView cookies. Never follow redirects with credentials or expose request errors containing URLs.
 async fn request(url: url::Url) -> Outcome<reqwest::Response> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -377,9 +380,125 @@ fn request_browser(url: url::Url) {
     });
 }
 
+pub fn update_proxy(app: &AppHandle) -> UpdateProxy {
+    app.state::<Desktop>()
+        .config
+        .lock()
+        .unwrap()
+        .update_proxy
+        .clone()
+}
+
+#[tauri::command]
+fn save_update_proxy(window: WebviewWindow, proxy: UpdateProxy) -> Outcome<String> {
+    local(&window)?;
+    proxy.validate()?;
+    window.state::<Desktop>().change(|c| {
+        c.update_proxy = proxy;
+        Ok(())
+    })?;
+    Ok("更新代理已保存，下次检查更新时生效。".into())
+}
+
+#[tauri::command]
+async fn test_update_proxy(window: WebviewWindow, proxy: UpdateProxy) -> Outcome<String> {
+    local(&window)?;
+    crate::updater::test_proxy(proxy).await
+}
+
+#[tauri::command]
+fn titlebar_action(
+    webview: tauri::Webview,
+    name: String,
+) -> Outcome<Option<(String, Option<String>, bool)>> {
+    let w = webview.window();
+    if !w.label().starts_with("remote-") || webview.label() != format!("bar-{}", w.label()) {
+        return Err("仅允许本地标题栏操作".into());
+    }
+    match name.as_str() {
+        "init" => {
+            return Ok(Some((
+                w.title().unwrap_or_default(),
+                crate::updater::available(),
+                w.is_maximized().unwrap_or(false),
+            )))
+        }
+        "settings" => {
+            show(w.app_handle(), "settings");
+            return Ok(None);
+        }
+        "update" => {
+            crate::updater::manual(w.app_handle().clone());
+            return Ok(None);
+        }
+        "drag" => w.start_dragging(),
+        "minimize" => w.minimize(),
+        "maximize" if w.is_maximized().unwrap_or(false) => w.unmaximize(),
+        "maximize" => w.maximize(),
+        "close" => w.close(),
+        _ => return Err("未知窗口操作".into()),
+    }
+    .map_err(|_| "窗口操作失败")?;
+    Ok(None)
+}
+
+fn layout(w: &tauri::Window) -> tauri::Result<(tauri::Rect, tauri::Rect)> {
+    let size = w.inner_size()?;
+    let height = (36.0 * w.scale_factor()?).round() as u32;
+    let rect = |y: u32, h: u32| tauri::Rect {
+        position: tauri::PhysicalPosition::new(0, y as i32).into(),
+        size: tauri::PhysicalSize::new(size.width.max(1), h.max(1)).into(),
+    };
+    Ok((
+        rect(0, height),
+        rect(height, size.height.saturating_sub(height)),
+    ))
+}
+
+fn attach_views(
+    w: &tauri::Window,
+    web: tauri::webview::WebviewBuilder<tauri::Wry>,
+) -> tauri::Result<()> {
+    let (top, body) = layout(w)?;
+    let bar = tauri::webview::WebviewBuilder::new(
+        format!("bar-{}", w.label()),
+        WebviewUrl::App("titlebar.html".into()),
+    )
+    .focused(false)
+    .disable_drag_drop_handler()
+    .on_navigation(|u| {
+        u.host_str() == Some("tauri.localhost")
+            && matches!(u.scheme(), "https" | "http")
+            && u.path() == "/titlebar.html"
+    })
+    .on_new_window(|_, _| NewWindowResponse::Deny);
+    w.add_child(bar, top.position, top.size)?;
+    w.add_child(web, body.position, body.size)?;
+    resize_views(w);
+    Ok(())
+}
+
+fn resize_views(w: &tauri::Window) {
+    let Ok((top, body)) = layout(w) else { return };
+    if let Some(bar) = w.get_webview(&format!("bar-{}", w.label())) {
+        let _ = bar.set_bounds(top);
+        let _ = bar.eval(format!(
+            "window.__dshMaximized?.({})",
+            w.is_maximized().unwrap_or(false)
+        ));
+    }
+    if let Some(view) = w.get_webview(w.label()) {
+        let _ = view.set_bounds(body);
+    }
+}
+
 pub fn refresh_badges(app: &AppHandle) {
     let version = serde_json::to_string(&crate::updater::available()).unwrap();
-    for window in app.webview_windows().values() {
+    for window in app
+        .webviews()
+        .values()
+        .filter(|w| w.label() == "settings" || w.label().starts_with("bar-remote-"))
+    {
         let _ = window.eval(format!("window.__dshDesktopVersion?.({version})"));
     }
 }
@@ -400,46 +519,33 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         "__GATEWAY__",
         &format!("{:?}", root.origin().ascii_serialization()),
     );
-    // Per-window action URLs are intercepted before browser dispatch. They
-    // cannot supply arbitrary commands, installation URLs or file paths.
-    let action = format!("https://desktop.invalid/{}/", Uuid::new_v4());
-    let toolbar = include_str!("toolbar.js")
-        .replace(
-            "__GATEWAY__",
-            &format!("{:?}", root.origin().ascii_serialization()),
-        )
-        .replace("__ACTION__", &format!("{action:?}"))
-        .replace(
-            "__VERSION__",
-            &serde_json::to_string(&crate::updater::available()).unwrap(),
-        );
-    let handle = app.clone();
-    let remote = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+    let web = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(url))
         .initialization_script(observer)
-        .initialization_script(toolbar)
-        .on_page_load(|w, _| refresh_badges(w.app_handle()))
-        .title(format!("{} · DSH Desktop", s.name))
-        .inner_size(1240., 820.)
-        .min_inner_size(640., 480.)
         .data_directory(path)
         .incognito(!s.remember)
         .disable_drag_drop_handler()
         .on_navigation(move |u| auth.allows(&root, u))
-        .on_new_window(move |url, _| {
-            match url.as_str().strip_prefix(&action) {
-                Some("settings") => show(&handle, "settings"),
-                Some("update") => crate::updater::manual(handle.clone()),
-                Some(_) => (),
-                None => request_browser(url),
-            }
+        .on_new_window(|url, _| {
+            request_browser(url);
             NewWindowResponse::Deny
-        })
+        });
+    let remote = tauri::window::WindowBuilder::new(app, &label)
+        .title(format!("{} · DSH Desktop", s.name))
+        .decorations(false)
+        .visible(false)
+        .inner_size(1240., 820.)
+        .min_inner_size(640., 480.)
         .build()
-        .map_err(|_| "无法打开远程窗口，请检查 WebView2 Runtime")?;
+        .map_err(|_| "无法创建网关窗口")?;
+    if attach_views(&remote, web).is_err() {
+        let _ = remote.destroy();
+        return Err("无法打开远程窗口，请检查 WebView2 Runtime".into());
+    }
+    let _ = remote.show();
     let old = state.active.lock().unwrap().replace((s.clone(), label));
     update_activity(app, None, false);
     if let Some((_, old)) = old {
-        if let Some(w) = app.get_webview_window(&old) {
+        if let Some(w) = app.get_window(&old) {
             let _ = w.destroy();
         }
     }
@@ -594,6 +700,14 @@ pub fn run() {
         )
         .setup(setup)
         .on_window_event(|w, e| {
+            if w.label().starts_with("remote-")
+                && matches!(
+                    e,
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                resize_views(w);
+            }
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
                 let st = w.state::<Desktop>();
@@ -612,6 +726,9 @@ pub fn run() {
             preferences,
             test_notification,
             check_update,
+            save_update_proxy,
+            test_update_proxy,
+            titlebar_action,
             open_releases,
             account_site,
             probe,
