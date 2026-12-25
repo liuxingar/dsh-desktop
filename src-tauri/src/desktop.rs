@@ -1,3 +1,4 @@
+use crate::activity::{release_message, Activity};
 use crate::model::*;
 use std::{
     path::PathBuf,
@@ -24,6 +25,8 @@ struct Desktop {
     message: Mutex<String>,
     attempt: AtomicUsize,
     active: Mutex<Option<(Server, String)>>,
+    activity: Mutex<Option<Activity>>,
+    last_alert: Mutex<Option<std::time::Instant>>,
 }
 impl Desktop {
     fn say(&self, text: impl Into<String>) {
@@ -66,6 +69,7 @@ fn invalidate(app: &AppHandle, config: &Config) {
     if let Some((s, label)) = current {
         if !config.servers.iter().any(|item| item.profile == s.profile) {
             state.active.lock().unwrap().take();
+            update_activity(app, None, false);
             if let Some(w) = app.get_webview_window(&label) {
                 let _ = w.clear_all_browsing_data();
                 let _ = w.destroy();
@@ -82,7 +86,14 @@ fn list(window: WebviewWindow) -> Outcome<Config> {
 #[tauri::command]
 fn status(window: WebviewWindow) -> Outcome<String> {
     local(&window)?;
-    Ok(window.state::<Desktop>().message.lock().unwrap().clone())
+    let state = window.state::<Desktop>();
+    let mut text = state.message.lock().unwrap().clone();
+    if let Some(activity) = *state.activity.lock().unwrap() {
+        text.push_str(&format!(" · {}", activity.summary()));
+    } else if state.active.lock().unwrap().is_some() {
+        text.push_str(" · 等待会话状态");
+    }
+    Ok(text)
 }
 #[tauri::command]
 async fn save(window: WebviewWindow, input: Input) -> Outcome<Config> {
@@ -99,7 +110,12 @@ async fn remove(window: WebviewWindow, id: String) -> Outcome<()> {
     Ok(())
 }
 #[tauri::command]
-fn preferences(window: WebviewWindow, tray: bool, startup: bool) -> Outcome<()> {
+fn preferences(
+    window: WebviewWindow,
+    tray: bool,
+    startup: bool,
+    notifications: bool,
+) -> Outcome<()> {
     local(&window)?;
     let launcher = window.autolaunch();
     let previous = launcher.is_enabled().map_err(|_| "无法读取启动项")?;
@@ -115,6 +131,7 @@ fn preferences(window: WebviewWindow, tray: bool, startup: bool) -> Outcome<()> 
     }
     if let Err(e) = window.state::<Desktop>().change(|c| {
         c.tray = tray;
+        c.notifications = notifications;
         c.startup = startup;
         Ok(())
     }) {
@@ -124,6 +141,164 @@ fn preferences(window: WebviewWindow, tray: bool, startup: bool) -> Outcome<()> 
         return Err(e);
     }
     Ok(())
+}
+
+const APP_ID: &str = "com.liuxingar.dshdesktop";
+fn toast(app: &AppHandle, body: &'static str) -> Outcome<()> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+        .map_err(|_| "无法注册 Windows 通知标识")?;
+    key.set_value("DisplayName", &"DSH Desktop")
+        .map_err(|_| "无法注册通知名称")?;
+    let a = app.clone();
+    tauri_winrt_notification::Toast::new(APP_ID)
+        .title("DSH Desktop")
+        .text1(body)
+        .on_activated(move |_| {
+            wake(&a);
+            Ok(())
+        })
+        .show()
+        .map_err(|_| "无法发送通知，请检查 Windows 通知设置".into())
+}
+#[tauri::command]
+fn test_notification(window: WebviewWindow) -> Outcome<()> {
+    local(&window)?;
+    toast(window.app_handle(), "桌面提醒测试。点击此通知可唤醒窗口。")
+}
+#[tauri::command]
+async fn check_update(window: WebviewWindow) -> Outcome<String> {
+    local(&window)?;
+    let mut response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "无法初始化版本检查")?
+        .get("https://api.github.com/repos/liuxingar/dsh-desktop/releases/latest")
+        .header("User-Agent", "DSH-Desktop")
+        .send()
+        .await
+        .map_err(|_| "无法连接 GitHub，请稍后重试")?;
+    match response.status().as_u16() {
+        200 => (),
+        404 => return Err("暂未找到公开版本，或仓库不可访问。".into()),
+        _ => return Err("GitHub 暂时无法提供版本信息。".into()),
+    }
+    let mut data = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(|_| "版本信息读取失败")? {
+        if data.len() + part.len() > 512 * 1024 {
+            return Err("版本信息过大".into());
+        }
+        data.extend_from_slice(&part);
+    }
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+    }
+    let info: Release = serde_json::from_slice(&data).map_err(|_| "版本信息无效")?;
+    release_message(&info.tag_name)
+}
+#[tauri::command]
+fn open_releases(window: WebviewWindow) -> Outcome<()> {
+    local(&window)?;
+    let explorer = std::env::var_os("WINDIR").ok_or("找不到 Windows 目录")?;
+    std::process::Command::new(PathBuf::from(explorer).join("explorer.exe"))
+        .arg("https://github.com/liuxingar/dsh-desktop/releases")
+        .spawn()
+        .map_err(|_| "无法打开发布页")?;
+    Ok(())
+}
+fn update_activity(app: &AppHandle, next: Option<Activity>, background: bool) {
+    let state = app.state::<Desktop>();
+    let old = {
+        let mut last = state.activity.lock().unwrap();
+        if *last == next {
+            return;
+        }
+        std::mem::replace(&mut *last, next)
+    };
+    if let Some(tray) = app.tray_by_id("main") {
+        let summary = next
+            .map(|a| format!("DSH Desktop · {}", a.summary()))
+            .unwrap_or_else(|| "DSH Desktop".into());
+        let _ = tray.set_tooltip(Some(summary));
+        if let Some(icon) = app.default_window_icon() {
+            let mut bytes = icon.rgba().to_vec();
+            let w = icon.width();
+            let h = icon.height();
+            if let Some(item) = next.filter(|x| x.unread > 0 || x.pending > 0) {
+                let color = if item.pending > 0 {
+                    [255, 155, 20, 255]
+                } else {
+                    [240, 45, 73, 255]
+                };
+                for y in 0..h {
+                    for x in 0..w {
+                        let dx = x as i64 - (w * 4 / 5) as i64;
+                        let dy = y as i64 - (h / 5) as i64;
+                        if dx * dx + dy * dy <= (w as i64 / 5).pow(2) {
+                            let i = ((y * w + x) * 4) as usize;
+                            bytes[i..i + 4].copy_from_slice(&color);
+                        }
+                    }
+                }
+            }
+            let _ = tray.set_icon(Some(tauri::image::Image::new_owned(bytes, w, h)));
+        }
+    }
+    if background && state.config.lock().unwrap().notifications {
+        if let Some(body) = next.and_then(|n| n.alert(old)) {
+            let mut last = state.last_alert.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+            drop(last);
+            if let Err(e) = toast(app, body) {
+                state.say(e)
+            }
+        }
+    }
+}
+fn monitor(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let active = app.state::<Desktop>().active.lock().unwrap().clone();
+            let Some((s, label)) = active else { continue };
+            let Some(w) = app.get_webview_window(&label) else {
+                continue;
+            };
+            let Ok(root) = endpoint(&s.url) else { continue };
+            let script = format!(
+                "location.origin === {:?} ? window.__dshDesktopActivity?.() ?? null : null",
+                root.origin().ascii_serialization()
+            );
+            let a = app.clone();
+            let _ = w.eval_with_callback(script, move |data| {
+                let state = a.state::<Desktop>();
+                if !state
+                    .active
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(_, l)| l == &label)
+                {
+                    return;
+                }
+                let next = if data.len() < 512 {
+                    serde_json::from_str::<Activity>(&data).ok()
+                } else {
+                    None
+                };
+                let background = a.get_webview_window(&label).is_some_and(|w| {
+                    !w.is_visible().unwrap_or(true) || !w.is_focused().unwrap_or(true)
+                });
+                update_activity(&a, next, background);
+            });
+        }
+    });
 }
 
 // A probe has no WebView cookies. Never follow redirects with credentials or expose request errors containing URLs.
@@ -195,7 +370,12 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         .join(&s.profile);
     let url = launch(root.clone(), token);
     let auth = s.auth.clone();
+    let observer = include_str!("activity.js").replace(
+        "__GATEWAY__",
+        &format!("{:?}", root.origin().ascii_serialization()),
+    );
     let remote = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .initialization_script(observer)
         .title(format!("{} · DSH Desktop", s.name))
         .inner_size(1240., 820.)
         .min_inner_size(640., 480.)
@@ -207,6 +387,7 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         .build()
         .map_err(|_| "无法打开远程窗口，请检查 WebView2 Runtime")?;
     let old = state.active.lock().unwrap().replace((s.clone(), label));
+    update_activity(app, None, false);
     if let Some((_, old)) = old {
         if let Some(w) = app.get_webview_window(&old) {
             let _ = w.destroy();
@@ -279,6 +460,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         message: Mutex::new(String::new()),
         attempt: AtomicUsize::new(0),
         active: Mutex::new(None),
+        activity: Mutex::new(None),
+        last_alert: Mutex::new(None),
     });
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("DSH Desktop · 连接管理")
@@ -292,7 +475,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "open", "显示窗口", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "网关设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    TrayIconBuilder::new()
+    TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("DSH Desktop")
         .menu(&Menu::with_items(app, &[&open, &settings, &quit])?)
@@ -316,6 +499,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .build(app)?;
+    monitor(app.handle().clone());
     if app
         .global_shortcut()
         .on_shortcut("Ctrl+Alt+D", |a, _, e| {
@@ -373,6 +557,9 @@ pub fn run() {
             save,
             remove,
             preferences,
+            test_notification,
+            check_update,
+            open_releases,
             account_site,
             probe,
             connect,

@@ -82,8 +82,13 @@ pub struct Config {
     pub servers: Vec<Server>,
     pub auto: Option<String>,
     pub tray: bool,
+    #[serde(default = "enabled")]
+    pub notifications: bool,
     #[serde(skip)]
     pub startup: bool,
+}
+fn enabled() -> bool {
+    true
 }
 impl Default for Config {
     fn default() -> Self {
@@ -91,6 +96,7 @@ impl Default for Config {
             servers: vec![],
             auto: None,
             tray: true,
+            notifications: true,
             startup: false,
         }
     }

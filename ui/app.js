@@ -106,6 +106,7 @@ function select(server) {
   $('auto').checked = !!server && config.auto === selected;
   $('tray').checked = config.tray;
   $('startup').checked = config.startup;
+  $('notifications').checked = config.notifications ?? true;
   notice();
   const list = $('servers');
   list.replaceChildren();
@@ -195,8 +196,18 @@ $('confirm').onclick = () => {
   });
 };
 
-$('tray').onchange = $('startup').onchange = () => run('正在保存偏好…', async () => {
-  const prefs = {tray: $('tray').checked, startup: $('startup').checked};
+$('testNotification').onclick = () => run('正在发送…', async () => {
+  await invoke('test_notification');
+  notice('已提交通知。未看到横幅时，请检查 Windows 通知设置与勿扰模式。','ok');
+});
+$('update').onclick = () => run('正在查询 GitHub Releases…', async () => {
+  notice(await invoke('check_update'), 'ok');
+});
+$('releases').onclick = () => run('正在打开发布页…', async () => {
+  await invoke('open_releases'); notice();
+});
+$('notifications').onchange = $('tray').onchange = $('startup').onchange = () => run('正在保存偏好…', async () => {
+  const prefs = {tray: $('tray').checked, startup: $('startup').checked, notifications: $('notifications').checked};
   try {
     await invoke('preferences', prefs);
     Object.assign(config, prefs);
@@ -204,6 +215,7 @@ $('tray').onchange = $('startup').onchange = () => run('正在保存偏好…', 
   } finally {
     $('tray').checked = config.tray;
     $('startup').checked = config.startup;
+    $('notifications').checked = config.notifications ?? true;
   }
 });
 

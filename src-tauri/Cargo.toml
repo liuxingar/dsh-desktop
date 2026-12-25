@@ -1,6 +1,6 @@
 [package]
 name = "dsh-desktop"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 publish = false
 
@@ -10,6 +10,7 @@ serde_json = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
+semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2.10", features = ["tray-icon"] }
@@ -17,6 +18,8 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
+tauri-winrt-notification = "0.7"
+winreg = "0.56"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["time"] }
 

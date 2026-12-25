@@ -38,6 +38,8 @@ input[role=switch]:before{content:"";display:block;background:white;border-radiu
 input[role=switch]:checked{background:#4362eb}
 input[role=switch]:checked:before{transform:translateX(14px)}
 footer{margin:20px 6px 0;line-height:2.1}
+.link{padding:3px 6px;color:var(--accent);font-size:12px;border-color:transparent;background:none}
+.version{display:flex;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:12px;margin:14px 6px 0;gap:4px}
 kbd{background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 4px;font:11px "Segoe UI",sans-serif}
 main{min-width:0;padding:clamp(24px,5vw,72px);align-self:center}
 .wrap{max-width:580px;margin:auto}
