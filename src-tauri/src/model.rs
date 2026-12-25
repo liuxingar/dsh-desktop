@@ -5,8 +5,60 @@ use url::Url;
 use uuid::Uuid;
 
 pub type Outcome<T> = Result<T, String>;
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum Auth {
+    #[default]
+    Token,
+    Account {
+        origin: String,
+    },
+}
+impl Auth {
+    pub fn validate(&self) -> Outcome<()> {
+        if let Self::Account { origin } = self {
+            if endpoint(origin)?.origin().ascii_serialization() != *origin {
+                return Err("请填写登录站点的 HTTPS 域名和端口，不含路径".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn allows(&self, root: &Url, target: &Url) -> bool {
+        target.scheme() == "https"
+            && target.username().is_empty()
+            && target.password().is_none()
+            && (target.origin() == root.origin()
+                || matches!(self,Self::Account{origin} if *origin==target.origin().ascii_serialization()))
+    }
+    pub fn check_token(&self, token: &str) -> Outcome<()> {
+        if !token.is_empty() && !matches!(self, Self::Token) {
+            return Err("账号登录不能同时发送 Token".into());
+        }
+        Ok(())
+    }
+}
+
+// Only identify the login origin. WebView2 must initiate its own redirect chain with its own cookies.
+pub fn login_origin(root: &Url, status: u16, location: Option<&str>) -> Outcome<String> {
+    let target = match status {
+        200..=299 | 401 => root.clone(),
+        301 | 302 | 303 | 307 | 308 => root
+            .join(location.ok_or("登录跳转缺少地址")?)
+            .map_err(|_| "登录跳转地址无效")?,
+        403 => return Err("网关拒绝访问，请核对入口地址和访问规则".into()),
+        n => return Err(format!("网关返回 HTTP {n}")),
+    };
+    if target.scheme() != "https" || !target.username().is_empty() || target.password().is_some() {
+        return Err("已阻止不安全的登录跳转".into());
+    }
+    let origin = target.origin().ascii_serialization();
+    endpoint(&origin)?;
+    Ok(origin)
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Server {
+    #[serde(default)]
+    pub auth: Auth,
     pub id: String,
     pub name: String,
     pub url: String,
@@ -17,6 +69,8 @@ pub struct Server {
 }
 #[derive(Deserialize)]
 pub struct Input {
+    #[serde(default)]
+    pub auth: Auth,
     pub id: Option<String>,
     pub name: String,
     pub url: String,
@@ -77,6 +131,7 @@ impl Config {
         };
         let cfg: Self = serde_json::from_slice(&data).map_err(|_| "配置格式错误，未覆盖原文件")?;
         for s in &cfg.servers {
+            s.auth.validate()?;
             if Uuid::parse_str(&s.profile).is_err()
                 || Uuid::parse_str(&s.id).is_err()
                 || endpoint(&s.url)?.as_str() != s.url
@@ -112,15 +167,17 @@ impl Config {
             return Err("连接名称应为 1–64 个字符".into());
         }
         let url = endpoint(&i.url)?.to_string();
+        i.auth.validate()?;
         let id = i.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let profile = match self.get(&id) {
-            Ok(s) if s.url == url && s.remember == i.remember => s.profile,
+            Ok(s) if s.url == url && s.remember == i.remember && s.auth == i.auth => s.profile,
             _ => Uuid::new_v4().to_string(),
         };
         if Uuid::parse_str(&id).is_err() {
             return Err("连接 ID 无效".into());
         }
         let s = Server {
+            auth: i.auth,
             id: id.clone(),
             name,
             url,
@@ -153,12 +210,75 @@ mod tests {
     use super::*;
     fn input() -> Input {
         Input {
+            auth: Auth::Token,
             id: None,
             name: "NAS".into(),
             url: "https://nas.test:36200/ui".into(),
             remember: true,
             auto: true,
         }
+    }
+    #[test]
+    fn gateway_redirects_are_scoped() {
+        let root = endpoint("https://nas.test:36200/").unwrap();
+        let origin = login_origin(
+            &root,
+            302,
+            Some("https://auth.test:8443/?rd=https%3A%2F%2Fnas.test"),
+        )
+        .unwrap();
+        assert_eq!(origin, "https://auth.test:8443");
+        let auth = Auth::Account { origin };
+        assert!(auth.allows(&root, &root));
+        let login = Url::parse("https://auth.test:8443/login").unwrap();
+        assert!(auth.allows(&root, &login));
+        assert!(!Auth::Token.allows(&root, &login));
+        assert!(auth.check_token("secret").is_err());
+        for value in [
+            "https://auth.test/",
+            "https://auth.test.evil:8443/",
+            "http://auth.test:8443/",
+            "https://user@auth.test:8443/",
+        ] {
+            assert!(!auth.allows(&root, &Url::parse(value).unwrap()));
+        }
+        for value in [
+            "http://auth.test/",
+            "https://tauri.localhost/",
+            "javascript:alert(1)",
+            "https://user@auth.test/",
+        ] {
+            assert!(login_origin(&root, 303, Some(value)).is_err());
+        }
+        assert_eq!(
+            login_origin(&root, 307, Some("/login")).unwrap(),
+            "https://nas.test:36200"
+        );
+        assert!(login_origin(&root, 403, None).is_err());
+    }
+    #[test]
+    fn legacy_token_and_account_profiles_are_separate() {
+        let mut cfg = Config::default();
+        cfg.save(input()).unwrap();
+        let original = cfg.servers[0].clone();
+        let mut json = serde_json::to_value(&original).unwrap();
+        json.as_object_mut().unwrap().remove("auth");
+        assert_eq!(
+            serde_json::from_value::<Server>(json).unwrap().auth,
+            Auth::Token
+        );
+        let auth = Auth::Account {
+            origin: "https://auth.test".into(),
+        };
+        cfg.save(Input {
+            auth: auth.clone(),
+            id: Some(original.id),
+            ..input()
+        })
+        .unwrap();
+        assert_ne!(cfg.servers[0].profile, original.profile);
+        let saved: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(saved.servers[0].auth, auth);
     }
     #[test]
     fn rejects_unsafe_urls() {

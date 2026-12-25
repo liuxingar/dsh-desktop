@@ -6,6 +6,36 @@ const form = document.querySelector('form');
 let config = {servers: [], auto: null};
 let selected = null;
 let busy = false;
+let account = false;
+
+function setMode(enabled) {
+  account = enabled;
+  $('tokenPanel').hidden = enabled;
+  $('accountPanel').hidden = !enabled;
+  $('accountMode').setAttribute('aria-pressed', String(enabled));
+  $('tokenMode').setAttribute('aria-pressed', String(!enabled));
+  $('token').value = '';
+  $('site').value = '';
+  notice();
+}
+$('accountMode').onclick = () => { if (!account) setMode(true); };
+$('tokenMode').onclick = () => { if (account) setMode(false); };
+
+async function identify(url) {
+  const origin = await invoke('account_site', {url});
+  const external = origin !== new URL(url).origin;
+  if (external || !$('site').value.trim()) $('site').value = origin;
+  notice(external ? `网关将跳转至 ${origin}。确认这是你的登录站点后，再点「保存并连接」。` : '网关可达，连接后在远程窗口完成登录。', 'ok');
+  return external;
+}
+
+function trustedOrigin(value) {
+  const site = new URL(value);
+  if (site.protocol !== 'https:' || site.username || site.password || site.pathname !== '/' || site.search || site.hash) {
+    throw new Error('登录站点只需填写 HTTPS 地址和端口，不含路径、账号或参数。');
+  }
+  return site.origin;
+}
 
 function clean(text) {
   let result = String(text).replace(/(token=)[^&#\s]*/gi, '$1***');
@@ -34,6 +64,7 @@ function parseLink(text) {
 }
 
 function extract(link) {
+  if (account && link.token !== null) throw new Error('账号登录请使用不含 Token 的网关地址，或选择 Token 授权。');
   $('url').value = link.url;
   if (link.token !== null) {
     $('token').value = link.token;
@@ -51,6 +82,7 @@ $('url').onpaste = event => {
   catch (error) { notice(error.message, 'error'); }
 };
 $('url').oninput = () => {
+  $('site').value = '';
   $('token').value = '';
   notice();
 };
@@ -68,7 +100,8 @@ function select(server) {
   $('delete').hidden = !server;
   $('name').value = server?.name ?? '';
   $('url').value = server?.url ?? '';
-  $('token').value = '';
+  setMode(server?.auth?.mode === 'account');
+  if (account) $('site').value = server.auth.origin;
   $('remember').checked = server?.remember ?? true;
   $('auto').checked = !!server && config.auto === selected;
   $('tray').checked = config.tray;
@@ -83,7 +116,7 @@ function select(server) {
     button.title = item.name + ' · ' + item.url;
     child(button, 'strong', item.name);
     if (item.id === config.auto) child(button, 'em', '自动');
-    child(button, 'small', item.url);
+    child(button, 'small', (item.auth?.mode === 'account' ? '账号 · ' : 'Token · ') + item.url);
     button.onclick = () => select(item);
   }
 }
@@ -109,6 +142,7 @@ async function load() {
 $('add').onclick = () => { select(); $('name').focus(); };
 $('test').onclick = () => run('正在测试连接…', async () => {
   const url = extract(parseLink($('url').value));
+  if (account) return identify(url);
   notice(await invoke('probe', {url, token: $('token').value.trim()}), 'ok');
 });
 
@@ -119,8 +153,10 @@ form.onsubmit = event => {
     const name = $('name').value.trim();
     if (!name) throw new Error('请输入网关名称。');
     const url = extract(parseLink($('url').value));
-    const token = $('token').value.trim();
-    const input = {id: selected, name, url, remember: $('remember').checked, auto: $('auto').checked};
+    if (account && !$('site').value.trim() && await identify(url)) return;
+    const token = account ? '' : $('token').value.trim();
+    const auth = account ? {mode:'account', origin:trustedOrigin($('site').value.trim())} : {mode:'token'};
+    const input = {id: selected, name, url, auth, remember: $('remember').checked, auto: $('auto').checked};
     const old = new Set(config.servers.map(s => s.id));
     config = await invoke('save', {input});
     const matches = config.servers.filter(s => selected ? s.id === selected : !old.has(s.id));

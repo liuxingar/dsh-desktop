@@ -31,9 +31,20 @@
         <input id="name" required maxlength="64" placeholder="例如：家庭 NAS">
         <label for="url">网关地址</label>
         <input id="url" type="url" required spellcheck="false" placeholder="https://nas.example.com:36200/">
-        <small>可粘贴完整启动链接，自动提取 Token。</small>
-        <label for="token">访问令牌 <small>已有有效会话时可留空</small></label>
-        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Token">
+        <div class="auth" role="group" aria-label="登录方式">
+          <button type="button" id="accountMode" aria-pressed="false">账号密码</button>
+          <button type="button" id="tokenMode" aria-pressed="true">Token 授权</button>
+        </div>
+        <div id="accountPanel" hidden>
+          <label for="site">受信登录站点 <small>可留空自动识别</small></label>
+          <input id="site" type="url" spellcheck="false" placeholder="https://auth.example.com:8443">
+          <small>填写 DSH 网关地址，连接后在网关登录页输入账号和密码。请核对登录站点后再继续。</small>
+        </div>
+        <div id="tokenPanel">
+          <label for="token">访问令牌 <small>已有有效会话时可留空</small></label>
+          <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Token">
+          <small>可在网关地址栏粘贴完整启动链接，自动提取 Token。</small>
+        </div>
         <div class="options">
           <label><input type="checkbox" id="remember">保持登录</label>
           <label><input type="checkbox" id="auto">启动时自动连接此网关</label>

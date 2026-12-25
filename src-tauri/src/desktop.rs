@@ -127,20 +127,44 @@ fn preferences(window: WebviewWindow, tray: bool, startup: bool) -> Outcome<()> 
 }
 
 // A probe has no WebView cookies. Never follow redirects with credentials or expose request errors containing URLs.
-async fn check(url: &str, token: &str) -> Outcome<String> {
-    let url = launch(endpoint(url)?, token);
+async fn request(url: url::Url) -> Outcome<reqwest::Response> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "网络初始化失败")?;
-    let r = client.get(url).send().await.map_err(|e| {
-        if e.is_timeout() {
-            "连接超时"
-        } else {
-            "无法连接，请检查网络、地址和 TLS 证书"
-        }
-    })?;
+    let r = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "连接超时"
+            } else {
+                "无法连接，请检查网络、地址和 TLS 证书"
+            }
+        })?;
+    Ok(r)
+}
+async fn discover(url: &str) -> Outcome<String> {
+    let root = endpoint(url)?;
+    let r = request(root.clone()).await?;
+    login_origin(
+        &root,
+        r.status().as_u16(),
+        r.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+    )
+}
+#[tauri::command]
+async fn account_site(window: WebviewWindow, url: String) -> Outcome<String> {
+    local(&window)?;
+    discover(&url).await
+}
+async fn check(url: &str, token: &str) -> Outcome<String> {
+    let r = request(launch(endpoint(url)?, token)).await?;
     match r.status().as_u16() {
         303 if !token.is_empty() && r.headers().contains_key("set-cookie") => {
             Ok("网关已签发会话，请点击连接完成登录".into())
@@ -170,6 +194,7 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         .join("profiles")
         .join(&s.profile);
     let url = launch(root.clone(), token);
+    let auth = s.auth.clone();
     let remote = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(format!("{} · DSH Desktop", s.name))
         .inner_size(1240., 820.)
@@ -177,9 +202,7 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         .data_directory(path)
         .incognito(!s.remember)
         .disable_drag_drop_handler()
-        .on_navigation(move |u| {
-            u.origin() == root.origin() && u.username().is_empty() && u.password().is_none()
-        })
+        .on_navigation(move |u| auth.allows(&root, u))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
         .map_err(|_| "无法打开远程窗口，请检查 WebView2 Runtime")?;
@@ -199,6 +222,7 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
 async fn start(app: AppHandle, id: String, token: String) -> Outcome<()> {
     let state = app.state::<Desktop>();
     let s = state.config.lock().unwrap().get(&id)?;
+    s.auth.check_token(&token)?;
     let attempt = state.attempt.fetch_add(1, Ordering::SeqCst) + 1;
     state.say("正在连接…");
     // Retry transport failures before opening a window. Once open, DSH handles its own WebSocket reconnects.
@@ -207,7 +231,16 @@ async fn start(app: AppHandle, id: String, token: String) -> Outcome<()> {
         if state.attempt.load(Ordering::SeqCst) != attempt {
             return Ok(());
         }
-        let response = check(&s.url, "").await;
+        let response = match &s.auth {
+            Auth::Token => check(&s.url, "").await,
+            Auth::Account { origin } => discover(&s.url).await.and_then(|site| {
+                if site == *origin || site == endpoint(&s.url)?.origin().ascii_serialization() {
+                    Ok(site)
+                } else {
+                    Err("登录站点与已保存的地址不同，请测试连接并核对新地址".into())
+                }
+            }),
+        };
         if state.attempt.load(Ordering::SeqCst) != attempt {
             return Ok(());
         }
@@ -340,6 +373,7 @@ pub fn run() {
             save,
             remove,
             preferences,
+            account_site,
             probe,
             connect,
             status
