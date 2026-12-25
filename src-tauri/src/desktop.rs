@@ -331,6 +331,59 @@ async fn probe(window: WebviewWindow, url: String, token: String) -> Outcome<Str
     check(&url, &token).await
 }
 
+fn request_browser(url: url::Url) {
+    use std::sync::atomic::AtomicBool;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::*};
+    // WebView2 can also receive scripted popups. Never launch them silently.
+    static PROMPT: AtomicBool = AtomicBool::new(false);
+    if !external_link(&url) || PROMPT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let title = wide("DSH Desktop · 外部链接");
+        let prompt = wide(&format!("使用系统默认浏览器打开以下链接？\n\n{url}"));
+        let target = wide(url.as_str());
+        let null = std::ptr::null();
+        let hwnd = std::ptr::null_mut();
+        // NUL-terminated buffers live through the calls. Pass the URL as a
+        // separate shell target, never as command-line text or arguments.
+        unsafe {
+            if MessageBoxW(
+                hwnd,
+                prompt.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+            ) == IDYES
+                && ShellExecuteW(
+                    hwnd,
+                    windows_sys::core::w!("open"),
+                    target.as_ptr(),
+                    null,
+                    null,
+                    SW_SHOWNORMAL,
+                ) as isize
+                    <= 32
+            {
+                MessageBoxW(
+                    hwnd,
+                    wide("无法打开链接，请检查 Windows 默认浏览器设置。").as_ptr(),
+                    title.as_ptr(),
+                    MB_ICONERROR,
+                );
+            }
+        }
+        PROMPT.store(false, Ordering::Release);
+    });
+}
+
+pub fn refresh_badges(app: &AppHandle) {
+    let version = serde_json::to_string(&crate::updater::available()).unwrap();
+    for window in app.webview_windows().values() {
+        let _ = window.eval(format!("window.__dshDesktopVersion?.({version})"));
+    }
+}
+
 fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
     let state = app.state::<Desktop>();
     let root = endpoint(&s.url)?;
@@ -347,8 +400,24 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         "__GATEWAY__",
         &format!("{:?}", root.origin().ascii_serialization()),
     );
+    // Per-window action URLs are intercepted before browser dispatch. They
+    // cannot supply arbitrary commands, installation URLs or file paths.
+    let action = format!("https://desktop.invalid/{}/", Uuid::new_v4());
+    let toolbar = include_str!("toolbar.js")
+        .replace(
+            "__GATEWAY__",
+            &format!("{:?}", root.origin().ascii_serialization()),
+        )
+        .replace("__ACTION__", &format!("{action:?}"))
+        .replace(
+            "__VERSION__",
+            &serde_json::to_string(&crate::updater::available()).unwrap(),
+        );
+    let handle = app.clone();
     let remote = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .initialization_script(observer)
+        .initialization_script(toolbar)
+        .on_page_load(|w, _| refresh_badges(w.app_handle()))
         .title(format!("{} · DSH Desktop", s.name))
         .inner_size(1240., 820.)
         .min_inner_size(640., 480.)
@@ -356,7 +425,15 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
         .incognito(!s.remember)
         .disable_drag_drop_handler()
         .on_navigation(move |u| auth.allows(&root, u))
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(move |url, _| {
+            match url.as_str().strip_prefix(&action) {
+                Some("settings") => show(&handle, "settings"),
+                Some("update") => crate::updater::manual(handle.clone()),
+                Some(_) => (),
+                None => request_browser(url),
+            }
+            NewWindowResponse::Deny
+        })
         .build()
         .map_err(|_| "无法打开远程窗口，请检查 WebView2 Runtime")?;
     let old = state.active.lock().unwrap().replace((s.clone(), label));
@@ -447,15 +524,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let open = MenuItem::with_id(app, "open", "显示窗口", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "网关设置", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "检查更新", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("DSH Desktop")
-        .menu(&Menu::with_items(app, &[&open, &settings, &quit])?)
+        .menu(&Menu::with_items(app, &[&open, &settings, &update, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|a, e| match e.id.as_ref() {
             "open" => wake(a),
             "settings" => show(a, "settings"),
+            "update" => crate::updater::manual(a.clone()),
             "quit" => a.exit(0),
             _ => (),
         })

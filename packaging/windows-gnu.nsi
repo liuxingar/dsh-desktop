@@ -4,7 +4,7 @@ Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !define APP "DSH Desktop"
-!define VERSION "1.3.0"
+!define VERSION "1.3.1"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.liuxingar.dshdesktop.gnu"
 Name "${APP}"
 OutFile "${DIST}/DSH-Desktop-${VERSION}-x64-Setup.exe"

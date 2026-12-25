@@ -200,7 +200,11 @@ $('testNotification').onclick = () => run('正在发送…', async () => {
   await invoke('test_notification');
   notice('已提交通知。未看到横幅时，请检查 Windows 通知设置与勿扰模式。','ok');
 });
-$('update').onclick = () => run('正在查询 GitHub Releases…', async () => {
+window.__dshDesktopVersion = version => {
+  $('available').hidden = !version;
+  $('available').textContent = version ? `↓ 更新到 v${version}` : '';
+};
+$('available').onclick = $('update').onclick = () => run('正在查询 GitHub Releases…', async () => {
   notice(await invoke('check_update'), 'ok');
 });
 $('releases').onclick = () => run('正在打开发布页…', async () => {

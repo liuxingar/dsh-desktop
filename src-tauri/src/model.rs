@@ -5,6 +5,19 @@ use url::Url;
 use uuid::Uuid;
 
 pub type Outcome<T> = Result<T, String>;
+
+pub fn external_link(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http")
+        && url
+            .host_str()
+            .is_some_and(|host| !matches!(host, "tauri.localhost" | "ipc.localhost"))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !url.query_pairs().any(|(key, _)| {
+            key.eq_ignore_ascii_case("token") || key.eq_ignore_ascii_case("access_token")
+        })
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "mode", rename_all = "lowercase")]
 pub enum Auth {
@@ -297,6 +310,25 @@ mod tests {
             "https://tauri.localhost/",
         ] {
             assert!(endpoint(url).is_err(), "{url}");
+        }
+    }
+    #[test]
+    fn external_browser_only_accepts_web_links_without_credentials() {
+        for link in ["https://github.com/liuxingar/dsh-desktop/releases/download/v1.3.0/DSH-Desktop-1.3.0-x64-Setup.exe", "http://example.org/?a=1&b=2#section"] {
+            assert!(external_link(&Url::parse(link).unwrap()));
+        }
+        for link in [
+            "file:///C:/test",
+            "javascript:alert(1)",
+            "about:blank",
+            "ms-settings:privacy",
+            "https://user:pass@example.org",
+            "https://tauri.localhost/",
+            "https://ipc.localhost/",
+            "https://nas/?%74oken=secret",
+            "https://nas/?ACCESS_TOKEN=secret",
+        ] {
+            assert!(!external_link(&Url::parse(link).unwrap()), "{link}");
         }
     }
     #[test]

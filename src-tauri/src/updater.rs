@@ -24,7 +24,7 @@ fn public_key() -> Result<VerifyingKey, String> {
 }
 
 #[cfg(windows)]
-pub use windows::{check, schedule};
+pub use windows::{available, check, manual, schedule};
 
 #[cfg(windows)]
 mod windows {
@@ -37,7 +37,25 @@ mod windows {
 
     const REPO: &str = "liuxingar/dsh-desktop";
     static ACTIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    static DEFERRED: Mutex<Option<Version>> = Mutex::new(None);
+    static AVAILABLE: Mutex<Option<Version>> = Mutex::new(None);
+
+    pub fn available() -> Option<String> {
+        AVAILABLE.lock().unwrap().as_ref().map(ToString::to_string)
+    }
+
+    pub fn manual(app: AppHandle) {
+        tauri::async_runtime::spawn(async move {
+            match check(app, false).await {
+                Ok(message) if message.starts_with("当前") => {
+                    let _ = dialog(message, 0).await;
+                }
+                Err(error) => {
+                    let _ = dialog(error, MB_ICONERROR).await;
+                }
+                _ => (),
+            }
+        });
+    }
 
     async fn dialog(text: String, flags: u32) -> Result<bool, String> {
         tauri::async_runtime::spawn_blocking(move || {
@@ -119,21 +137,21 @@ mod windows {
         if info.draft || info.prerelease {
             return Err("未找到稳定版".into());
         }
-        let Some(v) = newer(&info.tag_name)? else {
+        let latest = newer(&info.tag_name)?;
+        *AVAILABLE.lock().unwrap() = latest.clone();
+        crate::desktop::refresh_badges(&app);
+        let Some(v) = latest else {
             return Ok("当前已是最新版本。".into());
         };
-        if automatic && DEFERRED.lock().unwrap().as_ref() == Some(&v) {
+        if automatic {
             return Ok(String::new());
         }
         if !dialog(format!("发现新版本 v{v}。现在下载并验证安装包吗？\n\n验证通过后将退出客户端并启动安装向导。请先保存工作。便携版将转为安装版，原便携文件不会被替换。"),MB_YESNO|MB_DEFBUTTON2).await? {
-            *DEFERRED.lock().unwrap()=Some(v);
             return Ok("已推迟更新，稍后可手动检查。".into())
         }
-        let result = install(&v).await;
-        if let Err(e) = result {
-            let _ = dialog(format!("更新失败：{e}。当前版本未更改。"), MB_ICONERROR).await;
-            return Err(e);
-        }
+        install(&v)
+            .await
+            .map_err(|e| format!("更新失败：{e}。当前版本未更改。"))?;
         app.exit(0);
         Ok("安装程序已启动".into())
     }
@@ -160,7 +178,7 @@ mod windows {
 
     pub fn schedule(app: AppHandle) {
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
             loop {
                 let _ = check(app.clone(), true).await;
                 tokio::time::sleep(Duration::from_secs(12 * 3600)).await;

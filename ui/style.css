@@ -9,6 +9,8 @@
   :root{--bg:#191c25;--rail:#131620;--ink:#edf1fc;--muted:#a2adc4;--line:#363e52;--accent:#a1b7ff;--soft:#253251;--danger:#ff93a0;--good:#66d3b4}
 }
 *{box-sizing:border-box}
+.status-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.status-row #state{min-width:0;flex:1}
 body{margin:0;display:grid;grid-template-columns:clamp(215px,27vw,300px) 1fr;min-height:100vh}
 aside{background:var(--rail);border-right:1px solid var(--line);padding:26px 16px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
 header,.section,.heading,.actions,section label,.options,.options label,#state{display:flex;align-items:center;gap:10px}

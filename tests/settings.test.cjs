@@ -29,6 +29,35 @@ async function settings(site = 'https://auth.test:8443') {
   return {get, calls};
 }
 
+test('gateway toolbar shows updates only when available and survives header replacement', () => {
+  const src = fs.readFileSync('src-tauri/src/toolbar.js','utf8');
+  const opened = [];
+  const window = {open: url => opened.push(url)};
+  window.top = window;
+  const element = () => ({style:{},children:[],setAttribute(){},append(child){this.children.push(child);child.parentNode=this;}});
+  let corner = element(), refresh;
+  const document = {createElement:element,createElementNS:element,querySelector:()=>corner,addEventListener(_,fn){fn();}};
+  const context = {window,document,location:{origin:'https://auth.test'},__GATEWAY__:'https://nas.test',__ACTION__:'https://desktop.invalid/id/',__VERSION__:null,
+    MutationObserver:class {constructor(fn){refresh=fn;} observe(){}}};
+  vm.runInNewContext(src,context);
+  assert.equal(corner.children.length,0);
+  context.location.origin=context.__GATEWAY__;
+  vm.runInNewContext(src,context);
+  const [update,gear]=corner.children[0].children;
+  assert.equal(update.style.display,'none');
+  window.__dshDesktopVersion('1.4.0');
+  assert.equal(update.style.display,'grid');
+  assert.match(update.title,/1\.4\.0/);
+  gear.onclick({isTrusted:false});
+  gear.onclick({isTrusted:true});
+  update.onclick({isTrusted:true});
+  assert.deepEqual(opened,['https://desktop.invalid/id/settings','https://desktop.invalid/id/update']);
+  corner=element(); refresh(); refresh();
+  assert.equal(corner.children.length,1);
+  window.__dshDesktopVersion(null);
+  assert.equal(update.style.display,'none');
+});
+
 test('startup URL is split; the credential never reaches save', async () => {
   const {get, calls} = await settings();
   get('name').value = 'Home';
