@@ -1,6 +1,16 @@
 // Runs only in the top-level gateway document, never on a separate login origin.
 (() => {
-  if (window !== window.top || location.origin !== __GATEWAY__ || '__ModuleLoader__' in window) return;
+  if (window !== window.top) return;
+  // The desktop monitor uses this small, side-effect-free signal to detect a
+  // redirect back to a login page after a session was already established.
+  Object.defineProperty(window, '__dshDesktopAuth', {value: () => {
+    if (location.origin === __GATEWAY__ && '__ModuleLoader__' in window) return false;
+    const doc = typeof document === 'undefined' ? null : document;
+    const text = doc?.body?.innerText?.toLowerCase?.() || '';
+    return !!doc?.querySelector('input[type="password"], form[action*="login" i]')
+      || /sign in|log in|登录|重新登录|认证/.test(text);
+  }});
+  if (location.origin !== __GATEWAY__ || '__ModuleLoader__' in window) return;
   // The workspace plugin is loaded with all three stores available.
   const moduleId = '@deepseek-ai/dsh-client-ui-workspace';
   let read = () => null;

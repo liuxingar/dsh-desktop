@@ -1,4 +1,4 @@
-# DSH Desktop 1.3.3 · Windows x64
+# DSH Desktop 1.3.4 · Windows x64
 
 Rust + Tauri 2 远程客户端。Windows 只负责管理连接及展示 WebView2 窗口。DSH、模型密钥、会话、工作区、工具和插件仍由 NAS 上的 DeepSeek Harness Web 服务管理。无需安装本地 DSH、Docker 或 Node.js 才能使用。
 
@@ -13,9 +13,10 @@ Rust + Tauri 2 远程客户端。Windows 只负责管理连接及展示 WebView2
 5. 点击“保存并连接”。未填写受信登录站点时，如果识别到跨域跳转，首次点击只会填入地址，核对后再点一次。每个网关独立使用 WebView2 会话目录；关闭保持登录将使用 InPrivate 模式。切换认证方式、登录站点或网关地址会更换会话目录，外部浏览器的登录状态不会复制进来。
 6. 右击系统托盘图标打开“网关设置”切换服务器或重新认证。左击图标、重复启动或按 `Ctrl+Alt+D` 唤醒；全局快捷键冲突时改用托盘。默认关闭收至托盘，彻底退出请从托盘选择“退出”。卸载前请关闭开机启动并从托盘退出。
 
-## v1.3.3 图标与更新
+## v1.3.4 图标与更新
 
 - 应用、托盘和网关设置页改用 DeepSeek Harness 的鲸鱼图标。
+- 会话过期后，客户端会识别登录页，关闭失效远程窗口并回到网关设置，提示“登录已过期，请重新登录”。
 - 客户端启动 30 秒后及运行期间每 12 小时检查一次 [GitHub Releases](https://github.com/liuxingar/dsh-desktop/releases) 的最新公开稳定版。也可在“桌面偏好”下点击“检查更新”。若仓库私有或没有公开稳定版，GitHub 可能返回 404。
 - 自动检查失败不提示；发现新版后窗口最顶部标题栏的齿轮左侧出现下载图标。点击图标或通过托盘“检查更新”手动检查，有新版时 Windows 会弹出确认框。确认后，客户端下载安装包和签名，验证 Ed25519 签名。验证通过后才启动 NSIS 安装向导并退出客户端；请按向导完成安装。签名验证失败时不会运行安装包。此签名不是 Windows Authenticode，SmartScreen 仍可能提示未知发布者。
 - **便携版接受更新后会转为安装版**。如需保持便携使用，请取消更新，点击“发布页”手动下载新版便携程序，退出旧版后再替换。
@@ -68,14 +69,14 @@ makensis -DDIST="$PWD/src-tauri/target/x86_64-pc-windows-gnullvm/release" packag
 
 ## 签名与发布
 
-1. 从同一次通过测试的 Windows 构建中取出便携版 `dsh-desktop.exe` 和 NSIS 安装包，将安装包命名为 `DSH-Desktop-1.3.3-x64-Setup.exe`。创建对应标签 `v1.3.3` 的 Release 草稿。
+1. 从同一次通过测试的 Windows 构建中取出便携版 `dsh-desktop.exe` 和 NSIS 安装包，将安装包命名为 `DSH-Desktop-1.3.4-x64-Setup.exe`。创建对应标签 `v1.3.4` 的 Release 草稿。
 2. 在本地仓库根目录运行以下命令，将占位符替换为实际路径。使用与客户端内置公钥配对的 Ed25519 私钥，私钥保存在仓库外，不提交、不上传。
 
    ```sh
-   node packaging/sign.cjs "<私钥 PEM 路径>" "<DSH-Desktop-1.3.3-x64-Setup.exe 路径>"
+   node packaging/sign.cjs "<私钥 PEM 路径>" "<DSH-Desktop-1.3.4-x64-Setup.exe 路径>"
    ```
 
-3. 确认生成 `DSH-Desktop-1.3.3-x64-Setup.exe.sig`，为最终发布文件生成 `SHA256SUMS.txt`。签名后不要修改安装包。
+3. 确认生成 `DSH-Desktop-1.3.4-x64-Setup.exe.sig`，为最终发布文件生成 `SHA256SUMS.txt`。签名后不要修改安装包。
 4. 将安装包、对应的 `.exe.sig`、便携版和 `SHA256SUMS.txt` 四个附件全部上传至草稿，核对版本、文件名及散列后再发布为公开稳定版。仅在私有仓库发布不会让匿名客户端获得更新。
 
 ## Windows 实机验收清单

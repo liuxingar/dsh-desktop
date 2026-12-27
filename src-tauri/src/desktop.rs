@@ -26,6 +26,10 @@ struct Desktop {
     attempt: AtomicUsize,
     active: Mutex<Option<(Server, String)>>,
     activity: Mutex<Option<Activity>>,
+    // Becomes true after the gateway has exposed a usable session snapshot.
+    // Account login can legitimately return 401 while the user is still on
+    // the login page, so it must not be treated as an expired session yet.
+    authenticated: std::sync::atomic::AtomicBool,
     last_alert: Mutex<Option<std::time::Instant>>,
 }
 impl Desktop {
@@ -236,6 +240,26 @@ fn update_activity(app: &AppHandle, next: Option<Activity>, background: bool) {
         }
     }
 }
+fn expire_session(app: &AppHandle, label: &str) {
+    let state = app.state::<Desktop>();
+    let is_current = state
+        .active
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|(_, current)| current == label);
+    if !is_current {
+        return;
+    }
+    state.active.lock().unwrap().take();
+    state.authenticated.store(false, Ordering::SeqCst);
+    update_activity(app, None, false);
+    if let Some(w) = app.get_window(label) {
+        let _ = w.destroy();
+    }
+    state.say("登录已过期，请重新登录");
+    show(app, "settings");
+}
 fn monitor(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -247,27 +271,38 @@ fn monitor(app: AppHandle) {
             };
             let Ok(root) = endpoint(&s.url) else { continue };
             let script = format!(
-                "location.origin === {:?} ? window.__dshDesktopActivity?.() ?? null : null",
+                "JSON.stringify({{expired: location.origin !== {:?} || window.__dshDesktopAuth?.() === true, activity: location.origin === {:?} ? window.__dshDesktopActivity?.() ?? null : null}})",
+                root.origin().ascii_serialization(),
                 root.origin().ascii_serialization()
             );
             let a = app.clone();
+            let current_label = label.clone();
             let _ = w.eval_with_callback(script, move |data| {
                 let state = a.state::<Desktop>();
-                if !state
-                    .active
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|(_, l)| l == &label)
-                {
+                if !state.active.lock().unwrap().as_ref().is_some_and(|(_, l)| l == &current_label) {
                     return;
                 }
-                let next = if data.len() < 512 {
-                    serde_json::from_str::<Activity>(&data).ok()
+                let payload = if data.len() < 2048 {
+                    serde_json::from_str::<serde_json::Value>(&data).ok()
                 } else {
                     None
                 };
-                let background = a.get_window(&label).is_some_and(|w| {
+                let expired = payload
+                    .as_ref()
+                    .and_then(|value| value.get("expired"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if expired && state.authenticated.load(Ordering::SeqCst) {
+                    expire_session(&a, &current_label);
+                    return;
+                }
+                let next = payload
+                    .and_then(|value| value.get("activity").cloned())
+                    .and_then(|value| serde_json::from_value::<Activity>(value).ok());
+                if next.is_some() {
+                    state.authenticated.store(true, Ordering::SeqCst);
+                }
+                let background = a.get_window(&current_label).is_some_and(|w| {
                     !w.is_visible().unwrap_or(true) || !w.is_focused().unwrap_or(true)
                 });
                 update_activity(&a, next, background);
@@ -543,6 +578,7 @@ fn open(app: &AppHandle, s: Server, token: &str) -> Outcome<()> {
     }
     let _ = remote.show();
     let old = state.active.lock().unwrap().replace((s.clone(), label));
+    state.authenticated.store(false, Ordering::SeqCst);
     update_activity(app, None, false);
     if let Some((_, old)) = old {
         if let Some(w) = app.get_window(&old) {
@@ -617,6 +653,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         attempt: AtomicUsize::new(0),
         active: Mutex::new(None),
         activity: Mutex::new(None),
+        authenticated: std::sync::atomic::AtomicBool::new(false),
         last_alert: Mutex::new(None),
     });
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))

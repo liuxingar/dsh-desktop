@@ -129,16 +129,21 @@ test('notification preference and local commands do not include gateway credenti
   assert.ok(!JSON.stringify(calls).includes('dummy-secret'));
 });
 
-const observer = fs.readFileSync('src-tauri/src/activity.js','utf8').replace('__GATEWAY__','"https://nas.test"');
-function page(origin = 'https://nas.test') {
-  const window = {location:{origin}};window.top = window;window.window = window;
+const observer = fs.readFileSync('src-tauri/src/activity.js','utf8').replaceAll('__GATEWAY__','"https://nas.test"');
+function page(origin = 'https://nas.test', document = {body:{innerText:''}, querySelector:()=>null}) {
+  const window = {location:{origin}, document};window.top = window;window.window = window;
   vm.runInNewContext(observer,window);
   return window;
 }
 test('login pages never install the DSH observer', () => {
-  const login=page('https://auth.test');
+  const login=page('https://auth.test', {body:{innerText:'Please sign in'}, querySelector:selector => selector.includes('password') ? {} : null});
   assert.equal('__ModuleLoader__' in login,false);
   assert.equal('__dshDesktopActivity' in login,false);
+  assert.equal(login.__dshDesktopAuth(), true);
+});
+test('gateway pages expose a non-expired auth signal', () => {
+  const win=page();
+  assert.equal(win.__dshDesktopAuth(), false);
 });
 test('DSH status stream: baseline, rebind, approval, completed and failed turns', () => {
   const win=page();const callbacks=[];let ready=false;
